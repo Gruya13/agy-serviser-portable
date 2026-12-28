@@ -44,7 +44,7 @@ jobs:
           PY
 
       - name: Check whitespace and conflict markers
-        run: git diff --check
+        run: git show --check --format="" HEAD
 
       - name: Run E2E Sync, Channel & Security Test Suite
         env:

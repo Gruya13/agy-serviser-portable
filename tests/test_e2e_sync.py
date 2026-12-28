@@ -353,15 +353,19 @@ class AgySyncClient:
         health_data = None
         last_err = ""
         used_endpoint = ""
+        saw_http_response = False
 
         for ep in endpoints:
             try:
                 req = urllib.request.Request(ep, headers=self.build_headers(), method="GET")
                 with urllib.request.urlopen(req, timeout=3) as resp:
-                    health_data = json.loads(resp.read().decode("utf-8"))
+                    saw_http_response = True
+                    raw = resp.read().decode("utf-8").strip()
+                    health_data = json.loads(raw) if raw else None
                     used_endpoint = ep
                     break
             except urllib.error.HTTPError as e:
+                saw_http_response = True
                 code = e.code
                 e.close()
                 if code == 404 and ep.endswith("/api/health"):
@@ -390,12 +394,21 @@ class AgySyncClient:
                 last_err = str(e)
                 break
 
-        if health_data is None:
+        if not health_data:
+            if saw_http_response and self.channel == "staging":
+                return {
+                    "allowed": False,
+                    "reachable": True,
+                    "blocked": True,
+                    "endpoint": used_endpoint,
+                    "server_env": "missing",
+                    "reason": "FAIL-CLOSED: kanal 'staging' blokira server bez environment polja (404/prazan odgovor).",
+                }
             return {
                 "allowed": True,
-                "reachable": False,
+                "reachable": saw_http_response,
                 "blocked": False,
-                "server_env": "",
+                "server_env": "legacy-unspecified" if saw_http_response else "",
                 "reason": last_err,
             }
 
@@ -1740,7 +1753,14 @@ class TestServisHubChannelsAndSecurity(unittest.TestCase):
         shutil.rmtree(self.tmp_usb, ignore_errors=True)
 
     @staticmethod
-    def _start_mock_server(server_env="production", health_status=200, status_payload=None, enforce_409=False):
+    def _start_mock_server(
+        server_env="production",
+        health_status=200,
+        status_payload=None,
+        status_code=200,
+        health_empty=False,
+        enforce_409=False,
+    ):
         captured = []
 
         class MockEnvHandler(BaseHTTPRequestHandler):
@@ -1767,14 +1787,21 @@ class TestServisHubChannelsAndSecurity(unittest.TestCase):
                 if self.path == "/api/health":
                     if health_status == 404:
                         return self._send_json(404, {"error": "not found"})
+                    if health_empty:
+                        self.send_response(200)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                     if enforce_409:
                         client_env = (self.headers.get("X-Environment") or "").lower()
                         if client_env and client_env != server_env:
                             return self._send_json(409, {"error": "environment mismatch"})
                     return self._send_json(health_status, {"status": "ok", "environment": server_env})
                 if self.path == "/api/status":
+                    if status_code == 404:
+                        return self._send_json(404, {"error": "not found"})
                     payload = status_payload if status_payload is not None else {"status": "ok", "environment": server_env}
-                    return self._send_json(200, payload)
+                    return self._send_json(status_code, payload)
                 if "/history" in self.path:
                     if enforce_409:
                         client_env = (self.headers.get("X-Environment") or "").lower()
@@ -1951,6 +1978,35 @@ class TestServisHubChannelsAndSecurity(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
+        # 404 na oba endpointa u staging modu => FAIL-CLOSED BLOKADA
+        httpd_404, url_404, cap_404 = self._start_mock_server(
+            server_env="staging",
+            health_status=404,
+            status_code=404,
+        )
+        try:
+            stg_client = AgySyncClient(hub_url=url_404, usb_root=self.tmp_usb, channel="staging")
+            res = stg_client.pull(device_tag="Legacy_404_Test")
+            self.assertTrue(res.get("blocked"))
+            self.assertFalse(any("/history" in r["path"] for r in cap_404))
+        finally:
+            httpd_404.shutdown()
+            httpd_404.server_close()
+
+        # 200 sa praznim telom na /api/health u staging modu => FAIL-CLOSED BLOKADA
+        httpd_empty, url_empty, cap_empty = self._start_mock_server(
+            server_env="staging",
+            health_empty=True,
+        )
+        try:
+            stg_client = AgySyncClient(hub_url=url_empty, usb_root=self.tmp_usb, channel="staging")
+            res = stg_client.pull(device_tag="Empty_200_Test")
+            self.assertTrue(res.get("blocked"))
+            self.assertFalse(any("/history" in r["path"] for r in cap_empty))
+        finally:
+            httpd_empty.shutdown()
+            httpd_empty.server_close()
+
     def test_07_udp_offer_env_filtering(self):
         # Staging prihvata samo env=staging
         self.assertEqual(
@@ -2014,6 +2070,8 @@ class TestServisHubChannelsAndSecurity(unittest.TestCase):
             "SERVIS_HUB_STAGING_CLIENT_TOKEN",
             "secrets.local.json",
             "[STAGING / BETA]",
+            "sawHttpResponse",
+            "fbStatus -eq 409",
         ):
             self.assertIn(token, sync_src, f"Nedostaje '{token}' u Sync-ServiceHub.ps1")
 

@@ -249,13 +249,18 @@ function Test-ServisHubEnvironment {
 
     $lastError = ""
     $healthResp = $null
+    $sawHttpResponse = $false
 
     foreach ($ep in $endpoints) {
         try {
             $healthResp = Invoke-RestMethod -Uri $ep -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+            $sawHttpResponse = $true
             break
         } catch {
             $statusCode = Get-HttpStatusCode -ErrorRecord $_
+            if ($statusCode -gt 0) {
+                $sawHttpResponse = $true
+            }
             if ($statusCode -eq 404 -and $ep -like "*/api/health") {
                 # Fallback na /api/status samo ako /api/health ne postoji
                 continue
@@ -283,12 +288,22 @@ function Test-ServisHubEnvironment {
         }
     }
 
-    if ($null -eq $healthResp) {
+    $isEmptyResp = ($null -eq $healthResp) -or ($healthResp -is [string] -and [string]::IsNullOrWhiteSpace($healthResp))
+    if ($isEmptyResp) {
+        if ($sawHttpResponse -and $normalizedExpected -eq "staging") {
+            return [PSCustomObject]@{
+                Allowed   = $false
+                Reachable = $true
+                Blocked   = $true
+                ServerEnv = "nepoznato/nedostaje"
+                Reason    = "FAIL-CLOSED BLOKADA: Izabran kanal 'staging', ali server na $TargetHubUrl nije vratio environment (404/prazan odgovor)."
+            }
+        }
         return [PSCustomObject]@{
             Allowed   = $true
-            Reachable = $false
+            Reachable = $sawHttpResponse
             Blocked   = $false
-            ServerEnv = ""
+            ServerEnv = if ($sawHttpResponse) { "legacy-unspecified" } else { "" }
             Reason    = $lastError
         }
     }
@@ -755,7 +770,14 @@ function Invoke-HubPull {
         $statusCode = Get-HttpStatusCode -ErrorRecord $_
         if ($statusCode -eq 409) {
             Write-Host "[X] BLOKADA: ServisHub odbija zahtev zbog neslaganja okruzenja (HTTP 409 Conflict)." -ForegroundColor Red
-            return $null
+            return [PSCustomObject]@{
+                Success       = $false
+                SentOnline    = $false
+                Blocked       = $true
+                is_registered = $false
+                DeviceTag     = $TargetDeviceTag
+                Reason        = "HTTP 409 Conflict: neslaganje okruzenja."
+            }
         }
         Write-Host "[!] Upozorenje: ServisHub nije dostupan na $TargetHubUrl ($($_.Exception.Message))" -ForegroundColor Yellow
         Write-Host "    Nastavlja se rad sa lokalnim servisnim podacima sa USB medijuma." -ForegroundColor Gray
@@ -815,7 +837,7 @@ function Invoke-HubPull {
         if ($TargetSerial -and $TargetSerial -ne "UNKNOWN" -and $TargetDeviceTag) {
             $fallbackSerialUrl = "$TargetHubUrl/api/devices/by-serial/$([System.Uri]::EscapeDataString($TargetSerial))/history"
             try {
-                $fallbackResp = Invoke-RestMethod -Uri $fallbackSerialUrl -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec 3 -ErrorAction SilentlyContinue
+                $fallbackResp = Invoke-RestMethod -Uri $fallbackSerialUrl -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
                 if ($fallbackResp -and $fallbackResp.is_registered -eq $true) {
                     $foundBySerial = $true
                     $response = $fallbackResp
@@ -827,7 +849,20 @@ function Invoke-HubPull {
                         Merge-HubDnevnik -History $response -TargetFolder $TargetFolder
                     }
                 }
-            } catch {}
+            } catch {
+                $fbStatus = Get-HttpStatusCode -ErrorRecord $_
+                if ($fbStatus -eq 409) {
+                    Write-Host "[X] BLOKADA: ServisHub odbija fallback pretragu po serijskom broju (HTTP 409 Conflict)." -ForegroundColor Red
+                    return [PSCustomObject]@{
+                        Success       = $false
+                        SentOnline    = $false
+                        Blocked       = $true
+                        is_registered = $false
+                        DeviceTag     = $TargetDeviceTag
+                        Reason        = "HTTP 409 Conflict: neslaganje okruzenja."
+                    }
+                }
+            }
         }
 
         if (-not $foundBySerial) {

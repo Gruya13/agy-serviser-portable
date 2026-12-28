@@ -160,5 +160,7 @@ Ovaj dokument sadrži hronološki pregled svih implementacija, refaktorisanja i 
     - U `.bat` fajlu zagrade unutar `if` bloka pravilno escape-ovane (`^(8889 / 8081^)`).
 - **Testovi i CI/CD:**
   - `tests/test_e2e_sync.py`: Proširen novom test klasom `TestServisHubChannelsAndSecurity` (8 novih testova: kanali, backward-compat, tokeni, header-i, cross-env mismatch/409, `/api/health`→`/api/status` fallback, UDP `env=` filtriranje, statička PS 5.1 provera).
-  - `.github/workflows/ci.yml`: Proširen na `staging` granu, validaciju JSON konfiguracije, statičku proveru PS 5.1 ograničenja i `git diff --check`.
+  - `.github/workflows/ci.yml`: Proširen na `staging` granu, validaciju JSON konfiguracije, statičku proveru PS 5.1 ograničenja i `git show --check --format="" HEAD`.
+- **Verifier fail-closed dopune:**
+  - `scripts/Sync-ServiceHub.ps1`: `Invoke-HubPull` na HTTP `409` (primarni i serial-fallback poziv) vraća `Blocked = $true` objekat umesto `$null`; `Test-ServisHubEnvironment` prati `$sawHttpResponse` i fail-closed blokira `staging` na `404/404` ili prazan `200` odgovor.
 

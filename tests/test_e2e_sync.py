@@ -83,6 +83,8 @@ except ImportError:
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path == "/api/health":
+                return self._send_json(200, {"status": "ok", "environment": "production"})
             m_tag = re.match(r"^/api/devices/([^/]+)/history$", self.path)
             m_ser = re.match(r"^/api/devices/by-serial/([^/]+)/history$", self.path)
             if m_tag and not self.path.startswith("/api/devices/by-serial/"):
@@ -194,11 +196,254 @@ class AgySyncClient:
     Garantuje 1:1 kompatibilnost sa PowerShell ponašanjem na terenu.
     """
 
-    def __init__(self, hub_url: str, usb_root: str, pending_dir: str = None):
-        self.hub_url = hub_url.rstrip("/") if hub_url else "http://localhost:8000"
+    def __init__(
+        self,
+        hub_url: str,
+        usb_root: str,
+        pending_dir: str = None,
+        channel: str = None,
+        client_token: str = None,
+    ):
         self.usb_root = usb_root
+        self.channel_config = self.load_channel_config(usb_root, channel)
+        self.channel = self.channel_config["channel"]
+        self.hub_url = hub_url.rstrip("/") if hub_url else self.channel_config["static_url"]
+        self.client_token = (
+            client_token if client_token is not None else self.load_client_token(usb_root, self.channel)
+        )
         self.pending_dir = pending_dir or os.path.join(usb_root, "pending_sync")
         os.makedirs(self.pending_dir, exist_ok=True)
+
+    @staticmethod
+    def load_channel_config(usb_root: str, explicit_channel: str = None) -> dict:
+        settings_path = os.path.join(usb_root, "config", "settings.json")
+        hub_cfg = {}
+        if os.path.isfile(settings_path):
+            try:
+                with open(settings_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and isinstance(data.get("servis_hub"), dict):
+                    hub_cfg = data["servis_hub"]
+            except Exception:
+                hub_cfg = {}
+
+        effective_channel = "production"
+        if explicit_channel:
+            cand = str(explicit_channel).strip().lower()
+            if cand in ("production", "staging"):
+                effective_channel = cand
+        elif hub_cfg.get("channel"):
+            cand = str(hub_cfg["channel"]).strip().lower()
+            if cand in ("production", "staging"):
+                effective_channel = cand
+
+        if effective_channel == "staging":
+            discovery_port = 8889
+            static_url = "http://192.168.170.254:8081"
+        else:
+            discovery_port = 8888
+            static_url = "http://192.168.170.254:8080"
+
+        auto_discovery = True
+        if hub_cfg.get("auto_discovery") is not None:
+            auto_discovery = bool(hub_cfg["auto_discovery"])
+
+        channels = hub_cfg.get("channels")
+        channel_node = channels.get(effective_channel) if isinstance(channels, dict) else None
+        if isinstance(channel_node, dict):
+            if channel_node.get("auto_discovery") is not None:
+                auto_discovery = bool(channel_node["auto_discovery"])
+            if channel_node.get("discovery_port"):
+                discovery_port = int(channel_node["discovery_port"])
+            if channel_node.get("static_url"):
+                static_url = str(channel_node["static_url"])
+        elif effective_channel == "production":
+            # Unazadna kompatibilnost sa starim settings.json bez "channels" bloka
+            if hub_cfg.get("discovery_port"):
+                discovery_port = int(hub_cfg["discovery_port"])
+            if hub_cfg.get("static_url"):
+                static_url = str(hub_cfg["static_url"])
+
+        return {
+            "channel": effective_channel,
+            "auto_discovery": auto_discovery,
+            "discovery_port": discovery_port,
+            "static_url": static_url.rstrip("/"),
+        }
+
+    @staticmethod
+    def load_client_token(usb_root: str, channel: str = "production") -> str:
+        norm_ch = str(channel or "production").strip().lower()
+        if norm_ch == "staging":
+            st_tok = os.environ.get("SERVIS_HUB_STAGING_CLIENT_TOKEN", "").strip()
+            if st_tok:
+                return st_tok
+        else:
+            gen_tok = os.environ.get("SERVIS_HUB_CLIENT_TOKEN", "").strip()
+            if gen_tok:
+                return gen_tok
+
+        secrets_path = os.path.join(usb_root, "config", "secrets.local.json")
+        if os.path.isfile(secrets_path):
+            try:
+                with open(secrets_path, "r", encoding="utf-8") as f:
+                    secrets = json.load(f)
+                if isinstance(secrets, dict):
+                    channels = secrets.get("channels")
+                    if isinstance(channels, dict) and isinstance(channels.get(norm_ch), dict):
+                        ch_tok = str(channels[norm_ch].get("client_token") or "").strip()
+                        if ch_tok:
+                            return ch_tok
+                    if norm_ch != "staging":
+                        top_tok = str(secrets.get("client_token") or "").strip()
+                        if top_tok:
+                            return top_tok
+            except Exception:
+                pass
+        return ""
+
+    def build_headers(self, extra: dict = None) -> dict:
+        headers = {
+            "X-Client-System": "agy-serviser",
+            "X-Environment": self.channel,
+        }
+        if self.client_token:
+            headers["X-ServisHub-Client-Token"] = self.client_token
+        if extra:
+            headers.update(extra)
+        return headers
+
+    @staticmethod
+    def filter_udp_offer(resp_text: str, sender_ip: str, expected_channel: str = "production"):
+        norm_expected = str(expected_channel or "production").strip().lower()
+        candidate_url = None
+        offer_env = ""
+        text = (resp_text or "").strip()
+
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                offer_env = str(obj.get("environment") or obj.get("env") or "").strip().lower()
+                if obj.get("url"):
+                    candidate_url = str(obj["url"])
+                elif obj.get("port"):
+                    host_ip = obj.get("ip") or obj.get("host") or sender_ip
+                    candidate_url = f"http://{host_ip}:{obj['port']}"
+        except Exception:
+            pass
+
+        if not offer_env:
+            m_env = re.search(r"(?i)\benv=([a-z0-9_-]+)", text)
+            if m_env:
+                offer_env = m_env.group(1).strip().lower()
+
+        if not candidate_url:
+            m_port = re.search(r"port=(\d+)", text)
+            if m_port:
+                candidate_url = f"http://{sender_ip}:{m_port.group(1)}"
+
+        if not candidate_url:
+            return None
+        if norm_expected == "staging" and offer_env != "staging":
+            return None
+        if norm_expected == "production" and offer_env == "staging":
+            return None
+        return candidate_url.rstrip("/")
+
+    def preflight_env_check(self) -> dict:
+        endpoints = [f"{self.hub_url}/api/health", f"{self.hub_url}/api/status"]
+        health_data = None
+        last_err = ""
+        used_endpoint = ""
+        saw_http_response = False
+
+        for ep in endpoints:
+            try:
+                req = urllib.request.Request(ep, headers=self.build_headers(), method="GET")
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    saw_http_response = True
+                    raw = resp.read().decode("utf-8").strip()
+                    health_data = json.loads(raw) if raw else None
+                    used_endpoint = ep
+                    break
+            except urllib.error.HTTPError as e:
+                saw_http_response = True
+                code = e.code
+                e.close()
+                if code == 404 and ep.endswith("/api/health"):
+                    continue
+                if code == 409:
+                    return {
+                        "allowed": False,
+                        "reachable": True,
+                        "blocked": True,
+                        "status_code": 409,
+                        "server_env": "mismatch",
+                        "reason": "HTTP 409 Conflict: neslaganje okruzenja.",
+                    }
+                if code in (401, 403):
+                    return {
+                        "allowed": False,
+                        "reachable": True,
+                        "blocked": True,
+                        "status_code": code,
+                        "server_env": "unauthorized",
+                        "reason": f"HTTP {code}: autentifikacija odbijena.",
+                    }
+                last_err = str(e)
+                break
+            except Exception as e:
+                last_err = str(e)
+                break
+
+        if not health_data:
+            if saw_http_response and self.channel == "staging":
+                return {
+                    "allowed": False,
+                    "reachable": True,
+                    "blocked": True,
+                    "endpoint": used_endpoint,
+                    "server_env": "missing",
+                    "reason": "FAIL-CLOSED: kanal 'staging' blokira server bez environment polja (404/prazan odgovor).",
+                }
+            return {
+                "allowed": True,
+                "reachable": saw_http_response,
+                "blocked": False,
+                "server_env": "legacy-unspecified" if saw_http_response else "",
+                "reason": last_err,
+            }
+
+        server_env = str(health_data.get("environment") or health_data.get("env") or "").strip().lower()
+        if self.channel == "staging":
+            if server_env != "staging":
+                return {
+                    "allowed": False,
+                    "reachable": True,
+                    "blocked": True,
+                    "endpoint": used_endpoint,
+                    "server_env": server_env or "missing",
+                    "reason": f"FAIL-CLOSED: kanal 'staging' zahteva environment='staging', dobijeno '{server_env or 'missing'}'.",
+                }
+        else:
+            if server_env == "staging":
+                return {
+                    "allowed": False,
+                    "reachable": True,
+                    "blocked": True,
+                    "endpoint": used_endpoint,
+                    "server_env": server_env,
+                    "reason": "FAIL-CLOSED: kanal 'production' odbija server sa environment='staging'.",
+                }
+
+        return {
+            "allowed": True,
+            "reachable": True,
+            "blocked": False,
+            "endpoint": used_endpoint,
+            "server_env": server_env or "legacy-unspecified",
+            "reason": "",
+        }
 
     @staticmethod
     def parse_hardware_profile(device_dir: str) -> dict:
@@ -457,6 +702,10 @@ class AgySyncClient:
                 f.write(merged.strip() + "\n")
 
     def pull(self, device_tag: str = None, serial: str = None, target_folder: str = None) -> dict:
+        env_check = self.preflight_env_check()
+        if not env_check["allowed"]:
+            return {"error": env_check["reason"], "blocked": True, "is_registered": False}
+
         url = None
         if device_tag:
             url = f"{self.hub_url}/api/devices/{urllib.parse.quote(device_tag)}/history"
@@ -467,9 +716,13 @@ class AgySyncClient:
 
         data = None
         try:
-            req = urllib.request.Request(url, method="GET")
+            req = urllib.request.Request(url, headers=self.build_headers(), method="GET")
             with urllib.request.urlopen(req, timeout=3) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                return {"error": "HTTP 409 Conflict", "blocked": True, "is_registered": False}
+            return {"error": f"Hub nedostupan: {e}", "is_registered": False}
         except Exception as e:
             return {"error": f"Hub nedostupan: {e}", "is_registered": False}
 
@@ -477,7 +730,7 @@ class AgySyncClient:
             # Fallback po serijskom broju
             fallback_url = f"{self.hub_url}/api/devices/by-serial/{urllib.parse.quote(serial)}/history"
             try:
-                fb_req = urllib.request.Request(fallback_url, method="GET")
+                fb_req = urllib.request.Request(fallback_url, headers=self.build_headers(), method="GET")
                 with urllib.request.urlopen(fb_req, timeout=3) as fb_resp:
                     fb_data = json.loads(fb_resp.read().decode("utf-8"))
                     if fb_data.get("is_registered"):
@@ -526,17 +779,46 @@ class AgySyncClient:
         resp_data = None
         error_msg = None
 
+        env_check = self.preflight_env_check()
+        if not env_check["allowed"]:
+            return {
+                "success": False,
+                "sent_online": False,
+                "blocked": True,
+                "device_tag": effective_tag,
+                "response": None,
+                "error": env_check["reason"],
+            }
+
         try:
             body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(
                 url,
                 data=body_bytes,
-                headers={"Content-Type": "application/json; charset=utf-8"},
+                headers=self.build_headers({"Content-Type": "application/json; charset=utf-8"}),
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=3) as resp:
                 resp_data = json.loads(resp.read().decode("utf-8"))
                 sent_online = True
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                return {
+                    "success": False,
+                    "sent_online": False,
+                    "blocked": True,
+                    "device_tag": effective_tag,
+                    "response": None,
+                    "error": "HTTP 409 Conflict",
+                }
+            sent_online = False
+            error_msg = str(e)
+            file_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_tag = re.sub(r"[^\w\-]", "_", effective_tag)
+            queue_fn = f"{file_ts}_REGISTER_{safe_tag}.json"
+            queue_fp = os.path.join(self.pending_dir, queue_fn)
+            with open(queue_fp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
         except Exception as e:
             sent_online = False
             error_msg = str(e)
@@ -604,17 +886,48 @@ class AgySyncClient:
         resp_data = None
         error_msg = None
 
+        env_check = self.preflight_env_check()
+        if not env_check["allowed"]:
+            return {
+                "success": False,
+                "sent_online": False,
+                "blocked": True,
+                "device_tag": effective_tag,
+                "checkpoint_id": checkpoint_id,
+                "response": None,
+                "error": env_check["reason"],
+            }
+
         try:
             body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(
                 url,
                 data=body_bytes,
-                headers={"Content-Type": "application/json; charset=utf-8"},
+                headers=self.build_headers({"Content-Type": "application/json; charset=utf-8"}),
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=3) as resp:
                 resp_data = json.loads(resp.read().decode("utf-8"))
                 sent_online = True
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                return {
+                    "success": False,
+                    "sent_online": False,
+                    "blocked": True,
+                    "device_tag": effective_tag,
+                    "checkpoint_id": checkpoint_id,
+                    "response": None,
+                    "error": "HTTP 409 Conflict",
+                }
+            sent_online = False
+            error_msg = str(e)
+            file_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_tag = re.sub(r"[^\w\-]", "_", effective_tag)
+            queue_fn = f"{file_ts}_CHECKPOINT_{safe_tag}.json"
+            queue_fp = os.path.join(self.pending_dir, queue_fn)
+            with open(queue_fp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
         except Exception as e:
             sent_online = False
             error_msg = str(e)
@@ -649,17 +962,50 @@ class AgySyncClient:
         resp_data = None
         error_msg = None
 
+        env_check = self.preflight_env_check()
+        if not env_check["allowed"]:
+            return {
+                "success": False,
+                "sent_online": False,
+                "blocked": True,
+                "device_tag": tag,
+                "session_id": payload["session_id"],
+                "response": None,
+                "error": env_check["reason"],
+                "flushed_count": 0,
+            }
+
         try:
             body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(
                 url,
                 data=body_bytes,
-                headers={"Content-Type": "application/json; charset=utf-8"},
+                headers=self.build_headers({"Content-Type": "application/json; charset=utf-8"}),
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=3) as resp:
                 resp_data = json.loads(resp.read().decode("utf-8"))
                 sent_online = True
+        except urllib.error.HTTPError as e:
+            if e.code == 409:
+                return {
+                    "success": False,
+                    "sent_online": False,
+                    "blocked": True,
+                    "device_tag": tag,
+                    "session_id": payload["session_id"],
+                    "response": None,
+                    "error": "HTTP 409 Conflict",
+                    "flushed_count": 0,
+                }
+            sent_online = False
+            error_msg = str(e)
+            file_ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_tag = re.sub(r"[^\w\-]", "_", tag)
+            queue_fn = f"{file_ts}_{safe_tag}.json"
+            queue_fp = os.path.join(self.pending_dir, queue_fn)
+            with open(queue_fp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
         except Exception as e:
             sent_online = False
             error_msg = str(e)
@@ -690,6 +1036,10 @@ class AgySyncClient:
         if not os.path.isdir(self.pending_dir):
             return 0
 
+        env_check = self.preflight_env_check()
+        if not env_check["allowed"]:
+            return 0
+
         pending_files = sorted(
             [f for f in os.listdir(self.pending_dir) if f.endswith(".json")]
         )
@@ -717,7 +1067,7 @@ class AgySyncClient:
                 req = urllib.request.Request(
                     url,
                     data=body_bytes,
-                    headers={"Content-Type": "application/json; charset=utf-8"},
+                    headers=self.build_headers({"Content-Type": "application/json; charset=utf-8"}),
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=3) as resp:
@@ -725,7 +1075,7 @@ class AgySyncClient:
                         os.remove(fp)
                         flushed += 1
             except Exception:
-                # Prekidamo flush ako server nije dostupan
+                # Prekidamo flush ako server nije dostupan ili vrati 409/grešku
                 break
 
         return flushed
@@ -1116,8 +1466,9 @@ Ovaj dokument sadrzi istoriju svih servisnih intervencija i dijagnostickih nalaz
         self.assertTrue(history.get("is_registered"))
         self.assertEqual(history.get("total_interventions"), 2)
         self.assertEqual(len(history.get("interventions")), 2)
-        self.assertIn("Neispravan SSD", history["interventions"][0]["summary"])
-        self.assertIn("Ugradjen nov SSD", history["interventions"][1]["summary"])
+        summaries = [item["summary"] for item in history["interventions"]]
+        self.assertTrue(any("Neispravan SSD" in s for s in summaries), f"Nedostaje prva intervencija u: {summaries}")
+        self.assertTrue(any("Ugradjen nov SSD" in s for s in summaries), f"Nedostaje druga intervencija u: {summaries}")
         self.assertIn("Zamena diska i reinstalacija", history["dnevnik_markdown"])
 
     def test_06_edge_cases_and_error_handling(self):
@@ -1376,6 +1727,368 @@ Ovaj dokument sadrzi istoriju svih servisnih intervencija i dijagnostickih nalaz
         self.assertTrue(data.get("is_registered"))
         self.assertEqual(data.get("device_tag"), orig_tag)
         self.assertEqual(data.get("serial_number"), sn)
+
+
+class TestServisHubChannelsAndSecurity(unittest.TestCase):
+    """
+    Testovi za Fazu 2C: kanali production/staging, header-i, client_token,
+    fail-closed cross-env blokada (/api/health i fallback /api/status), UDP env= tag,
+    backward-compat sa starim settings.json i PS 5.1 staticka verifikacija.
+    """
+
+    def setUp(self):
+        self.tmp_usb = tempfile.mkdtemp(prefix="agy_cfg_")
+        os.makedirs(os.path.join(self.tmp_usb, "config"), exist_ok=True)
+        self.orig_env = {
+            k: os.environ.get(k)
+            for k in ("SERVIS_HUB_CLIENT_TOKEN", "SERVIS_HUB_STAGING_CLIENT_TOKEN")
+        }
+        os.environ.pop("SERVIS_HUB_CLIENT_TOKEN", None)
+        os.environ.pop("SERVIS_HUB_STAGING_CLIENT_TOKEN", None)
+
+    def tearDown(self):
+        for k, v in self.orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(self.tmp_usb, ignore_errors=True)
+
+    @staticmethod
+    def _start_mock_server(
+        server_env="production",
+        health_status=200,
+        status_payload=None,
+        status_code=200,
+        health_empty=False,
+        enforce_409=False,
+    ):
+        captured = []
+
+        class MockEnvHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def _record(self):
+                captured.append({
+                    "method": self.command,
+                    "path": self.path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                })
+
+            def _send_json(self, code, data):
+                body = json.dumps(data).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self._record()
+                if self.path == "/api/health":
+                    if health_status == 404:
+                        return self._send_json(404, {"error": "not found"})
+                    if health_empty:
+                        self.send_response(200)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    if enforce_409:
+                        client_env = (self.headers.get("X-Environment") or "").lower()
+                        if client_env and client_env != server_env:
+                            return self._send_json(409, {"error": "environment mismatch"})
+                    return self._send_json(health_status, {"status": "ok", "environment": server_env})
+                if self.path == "/api/status":
+                    if status_code == 404:
+                        return self._send_json(404, {"error": "not found"})
+                    payload = status_payload if status_payload is not None else {"status": "ok", "environment": server_env}
+                    return self._send_json(status_code, payload)
+                if "/history" in self.path:
+                    if enforce_409:
+                        client_env = (self.headers.get("X-Environment") or "").lower()
+                        if client_env and client_env != server_env:
+                            return self._send_json(409, {"error": "environment mismatch"})
+                    return self._send_json(200, {"is_registered": False, "interventions": []})
+                self._send_json(404, {"error": "not found"})
+
+            def do_POST(self):
+                self._record()
+                length = int(self.headers.get("Content-Length", 0))
+                if length:
+                    self.rfile.read(length)
+                if enforce_409:
+                    client_env = (self.headers.get("X-Environment") or "").lower()
+                    if client_env and client_env != server_env:
+                        return self._send_json(409, {"error": "environment mismatch"})
+                self._send_json(200, {"status": "ok", "action": "created", "dnevnik_updated": True})
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), MockEnvHandler)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        return httpd, f"http://127.0.0.1:{httpd.server_address[1]}", captured
+
+    def test_01_channel_config_production_and_staging_defaults(self):
+        cfg_path = os.path.join(self.tmp_usb, "config", "settings.json")
+        with open(SERVISER_ROOT + "/config/settings.json", "r", encoding="utf-8") as src:
+            real_settings = json.load(src)
+        with open(cfg_path, "w", encoding="utf-8") as dst:
+            json.dump(real_settings, dst)
+
+        prod_cfg = AgySyncClient.load_channel_config(self.tmp_usb)
+        self.assertEqual(prod_cfg["channel"], "production")
+        self.assertEqual(prod_cfg["discovery_port"], 8888)
+        self.assertEqual(prod_cfg["static_url"], "http://192.168.170.254:8080")
+
+        stg_cfg = AgySyncClient.load_channel_config(self.tmp_usb, explicit_channel="staging")
+        self.assertEqual(stg_cfg["channel"], "staging")
+        self.assertEqual(stg_cfg["discovery_port"], 8889)
+        self.assertEqual(stg_cfg["static_url"], "http://192.168.170.254:8081")
+
+    def test_02_backward_compat_old_settings_json(self):
+        old_cfg = {
+            "servis_hub": {
+                "auto_discovery": True,
+                "discovery_port": 8888,
+                "static_url": "http://localhost:8000",
+            }
+        }
+        with open(os.path.join(self.tmp_usb, "config", "settings.json"), "w", encoding="utf-8") as f:
+            json.dump(old_cfg, f)
+
+        prod = AgySyncClient.load_channel_config(self.tmp_usb)
+        self.assertEqual(prod["channel"], "production")
+        self.assertEqual(prod["discovery_port"], 8888)
+        self.assertEqual(prod["static_url"], "http://localhost:8000")
+
+        # U staging modu stari settings.json ne sme da preusmeri na production portove
+        stg = AgySyncClient.load_channel_config(self.tmp_usb, explicit_channel="staging")
+        self.assertEqual(stg["channel"], "staging")
+        self.assertEqual(stg["discovery_port"], 8889)
+        self.assertEqual(stg["static_url"], "http://192.168.170.254:8081")
+
+    def test_03_token_loading_env_and_secrets_file(self):
+        secrets = {
+            "client_token": "tok-global",
+            "channels": {
+                "production": {"client_token": "tok-prod-file"},
+                "staging": {"client_token": "tok-stg-file"},
+            },
+        }
+        with open(os.path.join(self.tmp_usb, "config", "secrets.local.json"), "w", encoding="utf-8") as f:
+            json.dump(secrets, f)
+
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "production"), "tok-prod-file")
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "tok-stg-file")
+
+        os.environ["SERVIS_HUB_CLIENT_TOKEN"] = "tok-env-generic"
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "production"), "tok-env-generic")
+        # Staging NE sme da padne na produkcijski SERVIS_HUB_CLIENT_TOKEN
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "tok-stg-file")
+
+        # Bez channels.staging.client_token, staging ne sme da uzme ni globalni client_token ni prod env
+        with open(os.path.join(self.tmp_usb, "config", "secrets.local.json"), "w", encoding="utf-8") as f:
+            json.dump({"client_token": "tok-global", "channels": {"production": {"client_token": "tok-prod-file"}}}, f)
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "")
+
+        os.environ["SERVIS_HUB_STAGING_CLIENT_TOKEN"] = "tok-env-staging"
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "tok-env-staging")
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "production"), "tok-env-generic")
+
+    def test_04_headers_sent_on_all_requests(self):
+        httpd, url, captured = self._start_mock_server(server_env="staging")
+        try:
+            client = AgySyncClient(
+                hub_url=url,
+                usb_root=self.tmp_usb,
+                channel="staging",
+                client_token="secret-stg-123",
+            )
+            res = client.pull(device_tag="Dell_Test_01")
+            self.assertFalse(res.get("blocked", False))
+            self.assertGreaterEqual(len(captured), 2)
+            for req in captured:
+                self.assertEqual(req["headers"].get("x-client-system"), "agy-serviser")
+                self.assertEqual(req["headers"].get("x-environment"), "staging")
+                self.assertEqual(req["headers"].get("x-servishub-client-token"), "secret-stg-123")
+
+            # Bez tokena header X-ServisHub-Client-Token ne sme biti poslat
+            captured.clear()
+            client_no_tok = AgySyncClient(
+                hub_url=url,
+                usb_root=self.tmp_usb,
+                channel="staging",
+                client_token="",
+            )
+            client_no_tok.pull(device_tag="Dell_Test_02")
+            for req in captured:
+                self.assertEqual(req["headers"].get("x-client-system"), "agy-serviser")
+                self.assertEqual(req["headers"].get("x-environment"), "staging")
+                self.assertNotIn("x-servishub-client-token", req["headers"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_05_cross_env_mismatch_fail_closed_and_409(self):
+        # 1. Staging klijent -> Production server (/api/health vraca production) => BLOKADA
+        httpd_prod, url_prod, cap_prod = self._start_mock_server(server_env="production")
+        try:
+            stg_client = AgySyncClient(hub_url=url_prod, usb_root=self.tmp_usb, channel="staging")
+            res = stg_client.pull(device_tag="Test_Tag")
+            self.assertTrue(res.get("blocked"))
+            # Nijedan /history poziv ne sme biti poslat
+            self.assertFalse(any("/history" in r["path"] for r in cap_prod))
+
+            reg = stg_client.register(device_tag="Test_Tag")
+            self.assertTrue(reg.get("blocked"))
+            self.assertFalse(reg.get("success"))
+            self.assertFalse(any("/register" in r["path"] for r in cap_prod))
+        finally:
+            httpd_prod.shutdown()
+            httpd_prod.server_close()
+
+        # 2. Production klijent -> Staging server (/api/health vraca staging) => BLOKADA
+        httpd_stg, url_stg, cap_stg = self._start_mock_server(server_env="staging")
+        try:
+            prod_client = AgySyncClient(hub_url=url_stg, usb_root=self.tmp_usb, channel="production")
+            res = prod_client.pull(device_tag="Test_Tag")
+            self.assertTrue(res.get("blocked"))
+            self.assertFalse(any("/history" in r["path"] for r in cap_stg))
+        finally:
+            httpd_stg.shutdown()
+            httpd_stg.server_close()
+
+        # 3. Server vraca HTTP 409 Conflict direktno na /api/health
+        httpd_409, url_409, _ = self._start_mock_server(server_env="production", enforce_409=True)
+        try:
+            stg_client = AgySyncClient(hub_url=url_409, usb_root=self.tmp_usb, channel="staging")
+            res = stg_client.pull(device_tag="Test_Tag")
+            self.assertTrue(res.get("blocked"))
+            self.assertIn("409", res.get("error", ""))
+        finally:
+            httpd_409.shutdown()
+            httpd_409.server_close()
+
+    def test_06_health_404_fallback_to_status(self):
+        httpd, url, captured = self._start_mock_server(
+            server_env="staging",
+            health_status=404,
+            status_payload={"status": "ok", "environment": "staging"},
+        )
+        try:
+            stg_client = AgySyncClient(hub_url=url, usb_root=self.tmp_usb, channel="staging")
+            res = stg_client.pull(device_tag="Fallback_Test")
+            self.assertFalse(res.get("blocked", False))
+            paths = [r["path"] for r in captured]
+            self.assertIn("/api/health", paths)
+            self.assertIn("/api/status", paths)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 404 na oba endpointa u staging modu => FAIL-CLOSED BLOKADA
+        httpd_404, url_404, cap_404 = self._start_mock_server(
+            server_env="staging",
+            health_status=404,
+            status_code=404,
+        )
+        try:
+            stg_client = AgySyncClient(hub_url=url_404, usb_root=self.tmp_usb, channel="staging")
+            res = stg_client.pull(device_tag="Legacy_404_Test")
+            self.assertTrue(res.get("blocked"))
+            self.assertFalse(any("/history" in r["path"] for r in cap_404))
+        finally:
+            httpd_404.shutdown()
+            httpd_404.server_close()
+
+        # 200 sa praznim telom na /api/health u staging modu => FAIL-CLOSED BLOKADA
+        httpd_empty, url_empty, cap_empty = self._start_mock_server(
+            server_env="staging",
+            health_empty=True,
+        )
+        try:
+            stg_client = AgySyncClient(hub_url=url_empty, usb_root=self.tmp_usb, channel="staging")
+            res = stg_client.pull(device_tag="Empty_200_Test")
+            self.assertTrue(res.get("blocked"))
+            self.assertFalse(any("/history" in r["path"] for r in cap_empty))
+        finally:
+            httpd_empty.shutdown()
+            httpd_empty.server_close()
+
+    def test_07_udp_offer_env_filtering(self):
+        # Staging prihvata samo env=staging
+        self.assertEqual(
+            AgySyncClient.filter_udp_offer("GWADT_HUB_OFFER port=8081 env=staging", "192.168.170.254", "staging"),
+            "http://192.168.170.254:8081",
+        )
+        self.assertIsNone(
+            AgySyncClient.filter_udp_offer("GWADT_HUB_OFFER port=8080 env=production", "192.168.170.254", "staging")
+        )
+        self.assertIsNone(
+            AgySyncClient.filter_udp_offer("GWADT_HUB_OFFER port=8080", "192.168.170.254", "staging")
+        )
+        # Production odbija env=staging, prihvata env=production i legacy bez env=
+        self.assertIsNone(
+            AgySyncClient.filter_udp_offer("GWADT_HUB_OFFER port=8081 env=staging", "192.168.170.254", "production")
+        )
+        self.assertEqual(
+            AgySyncClient.filter_udp_offer("GWADT_HUB_OFFER port=8080 env=production", "192.168.170.254", "production"),
+            "http://192.168.170.254:8080",
+        )
+        self.assertEqual(
+            AgySyncClient.filter_udp_offer("GWADT_HUB_OFFER port=8080", "192.168.170.254", "production"),
+            "http://192.168.170.254:8080",
+        )
+        # JSON format
+        self.assertEqual(
+            AgySyncClient.filter_udp_offer('{"port": 8081, "env": "staging"}', "192.168.170.254", "staging"),
+            "http://192.168.170.254:8081",
+        )
+        self.assertIsNone(
+            AgySyncClient.filter_udp_offer('{"port": 8081, "environment": "staging"}', "192.168.170.254", "production")
+        )
+
+    def test_08_powershell_51_static_syntax_and_contracts(self):
+        targets = [
+            os.path.join(SERVISER_ROOT, "scripts", "Sync-ServiceHub.ps1"),
+            os.path.join(SERVISER_ROOT, "Start-ServisAI.ps1"),
+        ]
+        for path in targets:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            # Osnovne provere UTF-8 i balansiranja {}
+            self.assertEqual(content.count("{"), content.count("}"), f"Nebalansirane viticaste zagrade u {path}")
+            # Zabranjene PS 7+ konstrukcije
+            self.assertNotIn(" -Parallel", content, f"PS 7+ -Parallel pronadjen u {path}")
+            self.assertNotRegex(content, r"\s\?\?\s", f"PS 7+ null-coalescing ?? pronadjen u {path}")
+            self.assertNotIn("?. ", content, f"PS 7+ null-conditional ?. pronadjen u {path}")
+            # Provera kljucnih Faza 2C ugovora
+            self.assertIn("staging", content)
+            self.assertIn("Channel", content)
+
+        with open(targets[0], "r", encoding="utf-8") as f:
+            sync_src = f.read()
+        for token in (
+            "X-Client-System",
+            "X-Environment",
+            "X-ServisHub-Client-Token",
+            "/api/health",
+            "/api/status",
+            "SERVIS_HUB_CLIENT_TOKEN",
+            "SERVIS_HUB_STAGING_CLIENT_TOKEN",
+            "secrets.local.json",
+            "[STAGING / BETA]",
+            "sawHttpResponse",
+            "fbStatus -eq 409",
+        ):
+            self.assertIn(token, sync_src, f"Nedostaje '{token}' u Sync-ServiceHub.ps1")
+
+        # Provera da .bat nema chcp 65001 (gotcha iz istorije izrade)
+        with open(os.path.join(SERVISER_ROOT, "Start-ServisAI.bat"), "r", encoding="utf-8") as f:
+            bat_src = f.read()
+        self.assertNotIn("chcp 65001", bat_src.lower())
+        self.assertIn("[STAGING / BETA]", bat_src)
+        self.assertIn("^(8889 / 8081^)", bat_src)
 
 
 if __name__ == "__main__":

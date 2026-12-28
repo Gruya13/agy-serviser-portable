@@ -140,3 +140,32 @@ Ovaj dokument sadrži hronološki pregled svih implementacija, refaktorisanja i 
   - Kreiran `wiki/decisions/ADR-0004-preflight-registration-and-live-checkpoint.md`.
   - Ažuriran `wiki/index.md` i `README.md`.
 
+### [2026-12-28 11:45] - Faza 2C: Usklađivanje sa ServiceHub main/staging kanalima i fail-closed zaštitom
+- **Grana i konfiguracija:**
+  - Kreirana i objavljena `staging` grana na `origin staging` (sve izmene izolovane van `main`).
+  - `config/settings.json`: Zamenjen zastareli `http://localhost:8000` strukturom sa `channel` (`production`), `discovery_port: 8888`, `static_url: "http://192.168.170.254:8080"` i `channels` blokom za `production` (`8888`/`8080`) i `staging` (`8889`/`8081`).
+  - `.gitignore`: Dodati `config/secrets.local.json`, `secrets.local.json` i `*.secrets.json`.
+  - Dodat `config/secrets.local.example.json` sa praznim placeholder poljima za `client_token`.
+- **Klijentske skripte (Windows PowerShell 5.1 kompatibilno):**
+  - `scripts/Sync-ServiceHub.ps1`:
+    - Dodat parametar `-Channel` (`production`/`staging`, podrazumevano iz `config/settings.json` ili `production`) i pomoćna funkcija `Get-ServisHubChannelConfig` (sa unazadnom kompatibilnošću za stari `settings.json` samo za `production`).
+    - Proširen `Find-ServisHubUdp` za filtriranje po `env=` tagu (u `staging` modu prihvata isključivo `env=staging`, u `production` modu odbija `env=staging`).
+    - Dodato učitavanje `client_token` (`Get-ServisHubClientToken`) iz `SERVIS_HUB_STAGING_CLIENT_TOKEN` / `SERVIS_HUB_CLIENT_TOKEN` ili lokalnog ignorisanog `config/secrets.local.json`.
+    - Svi HTTP pozivi šalju `X-Client-System: agy-serviser`, `X-Environment: <channel>` i opciono `X-ServisHub-Client-Token`.
+    - Implementirana fail-closed pre-flight provera `Test-ServisHubEnvironment` (`GET /api/health` sa fallback-om na `/api/status` samo ako `/api/health` vrati 404) i rukovanje HTTP 409 Conflict odgovorom.
+    - Dodat uočljiv `[STAGING / BETA]` konzolni baner kada je aktiviran `staging` kanal.
+    - Ispravljene postojeće PS 5.1 zamke u `Export-HubHistoryMarkdown` (escaping znaka `` ` ``) i argumentima `-Status`.
+  - `Start-ServisAI.ps1` i `Start-ServisAI.bat`:
+    - Dodata podrška za prosleđivanje `-Channel staging` (kao i `-Staging`/`--channel staging`), `[STAGING / BETA]` naslov prozora i baner, te eksplicitno prosleđivanje `-Channel $effectiveChannel` ka `Sync-ServiceHub.ps1`.
+    - U `.bat` fajlu zagrade unutar `if` bloka pravilno escape-ovane (`^(8889 / 8081^)`).
+- **Testovi i CI/CD:**
+  - `tests/test_e2e_sync.py`: Proširen novom test klasom `TestServisHubChannelsAndSecurity` (8 novih testova: kanali, backward-compat, tokeni, header-i, cross-env mismatch/409, `/api/health`→`/api/status` fallback, UDP `env=` filtriranje, statička PS 5.1 provera).
+  - `.github/workflows/ci.yml`: Proširen na `staging` granu, validaciju JSON konfiguracije, statičku proveru PS 5.1 ograničenja i `git show --check --format="" HEAD`.
+- **Verifier fail-closed dopune:**
+  - `scripts/Sync-ServiceHub.ps1`: `Invoke-HubPull` na HTTP `409` (primarni i serial-fallback poziv) vraća `Blocked = $true` objekat umesto `$null`; `Test-ServisHubEnvironment` prati `$sawHttpResponse` i fail-closed blokira `staging` na `404/404` ili prazan `200` odgovor.
+- **Release Pipeline (`WIS-TASK-285`):**
+  - `.github/workflows/ci.yml`: Dodat `publish-release` job (`needs: [e2e-tests]`, `permissions: contents: write`) koji pakuje čist portable ZIP (`agy-serviser-<channel>.zip`, bez `.git/`, `.github/`, `tests/`, `pending_sync/`, `devices/`, `secrets.local.json`, `__pycache__/`, uz obaveznu proveru protiv tajni), generiše `release-manifest.json` i `SHA256SUMS.txt` i objavljuje `staging-latest` pre-release na `staging` grani odnosno immutable `v<version>-<short_sha>` release na `main` grani.
+- **Izolacija staging tokena i `targetCommitish` (`WIS-TASK-286`):**
+  - `.github/workflows/ci.yml`: Dodat `--target "${GITHUB_SHA}"` pri kreiranju i ažuriranju `staging-latest` release-a.
+  - `scripts/Sync-ServiceHub.ps1` i `tests/test_e2e_sync.py`: U `staging` modu `Get-ServisHubClientToken` koristi isključivo `SERVIS_HUB_STAGING_CLIENT_TOKEN` ili `channels.staging.client_token` (uklonjen fallback na produkcijski `SERVIS_HUB_CLIENT_TOKEN` i globalni `client_token`).
+

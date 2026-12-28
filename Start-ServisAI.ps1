@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Glavni orkestrator za Antigravity CLI Prenosivi Servisni Asistent.
 .DESCRIPTION
@@ -13,10 +13,34 @@ param (
     [switch]$ForceTempProfile,
     [switch]$Logout,
     [switch]$Fallback,
-    [string]$Model
+    [string]$Model,
+    [ValidateSet('production', 'staging')]
+    [string]$Channel = ''
 )
 
 $ErrorActionPreference = "Continue"
+
+# Odredjivanje aktivnog ServiceHub kanala (parametar -> config/settings.json -> production)
+$scriptDir = $PSScriptRoot.TrimEnd('\')
+$effectiveChannel = "production"
+if ($Channel) {
+    $effectiveChannel = $Channel.Trim().ToLowerInvariant()
+} else {
+    $settingsFile = Join-Path $scriptDir "config\settings.json"
+    if (Test-Path $settingsFile) {
+        try {
+            $rawSettings = [System.IO.File]::ReadAllText($settingsFile, [System.Text.Encoding]::UTF8)
+            $parsedSettings = $rawSettings | ConvertFrom-Json
+            if ($parsedSettings -and $parsedSettings.servis_hub -and $parsedSettings.servis_hub.channel) {
+                $cfgChannel = ([string]$parsedSettings.servis_hub.channel).Trim().ToLowerInvariant()
+                if ($cfgChannel -eq "production" -or $cfgChannel -eq "staging") {
+                    $effectiveChannel = $cfgChannel
+                }
+            }
+        } catch {}
+    }
+}
+$env:SERVIS_HUB_CHANNEL = $effectiveChannel
 
 # 0. Konfiguracija UTF-8 i bafera konzole
 try {
@@ -34,16 +58,25 @@ try {
 $env:TERM = "xterm-256color"
 $env:PAGER = "cat"
 
-$Host.UI.RawUI.WindowTitle = "Servis AI Asistent - Antigravity CLI Portable"
+if ($effectiveChannel -eq "staging") {
+    $Host.UI.RawUI.WindowTitle = "Servis AI Asistent [STAGING / BETA] - Antigravity CLI Portable"
+} else {
+    $Host.UI.RawUI.WindowTitle = "Servis AI Asistent - Antigravity CLI Portable"
+}
 Clear-Host
 
 Write-Host "==================================================================" -ForegroundColor Cyan
 Write-Host "         ANTIGRAVITY CLI PORTABLE - SERVISNI ASISTENT             " -ForegroundColor Yellow
 Write-Host "           Google AI Pro Tehnologija za Servisnu Dijagnostiku     " -ForegroundColor Cyan
 Write-Host "==================================================================" -ForegroundColor Cyan
+if ($effectiveChannel -eq "staging") {
+    Write-Host "==================================================================" -ForegroundColor Magenta
+    Write-Host "   [STAGING / BETA] AKTIVAN TESTNI KANAL SERVIS HUB-A             " -ForegroundColor Yellow
+    Write-Host "   Povezivanje ide iskljucivo na staging okruzenje (8889 / 8081). " -ForegroundColor Magenta
+    Write-Host "==================================================================" -ForegroundColor Magenta
+}
 Write-Host ""
 
-$scriptDir = $PSScriptRoot.TrimEnd('\')
 $binPath = Join-Path $scriptDir "bin\agy.exe"
 $protectScript = Join-Path $scriptDir "scripts\Protect-USBIntegrity.ps1"
 $deviceScript = Join-Path $scriptDir "scripts\Get-DeviceInfo.ps1"
@@ -200,13 +233,16 @@ if (Test-Path $deviceScript) {
         if (Test-Path $syncScript) {
             Write-Host "[*] Provera servisne istorije na centralnom Servis Hub-u..." -ForegroundColor Yellow
             try {
-                $hubHistory = & $syncScript -Pull -DeviceTag $device.DeviceTag -SerialNumber $device.SerialNumber -DeviceFolder $device.DeviceFolder
-                if ($hubHistory -and $hubHistory.is_registered) {
+                $hubHistory = & $syncScript -Pull -DeviceTag $device.DeviceTag -SerialNumber $device.SerialNumber -DeviceFolder $device.DeviceFolder -Channel $effectiveChannel
+                if ($hubHistory -and $hubHistory.PSObject.Properties["Blocked"] -and $hubHistory.Blocked) {
+                    Write-Host "[X] Pre-flight blokada: neslaganje okruzenja sa Servis Hub-om (kanal: $effectiveChannel)." -ForegroundColor Red
+                    $env:SERVIS_HUB_HISTORY_AVAILABLE = "false"
+                } elseif ($hubHistory -and $hubHistory.is_registered) {
                     $env:SERVIS_HUB_HISTORY_AVAILABLE = "true"
                     Write-Host "[OK] Servisna istorija uspesno ucitana u radni prostor agenta." -ForegroundColor Green
                 } else {
                     Write-Host "[*] Uredjaj se prvi put evidentira. Pokrecem automatsku Pre-flight registraciju na Hub-u..." -ForegroundColor Cyan
-                    & $syncScript -Register -DeviceTag $device.DeviceTag -SerialNumber $device.SerialNumber -DeviceFolder $device.DeviceFolder -Status "U_DIJAGNOSTICI"
+                    & $syncScript -Register -DeviceTag $device.DeviceTag -SerialNumber $device.SerialNumber -DeviceFolder $device.DeviceFolder -Status "U_DIJAGNOSTICI" -Channel $effectiveChannel
                     $env:SERVIS_HUB_HISTORY_AVAILABLE = "false"
                 }
             } catch {
@@ -384,7 +420,7 @@ try {
     if ($device -and (Test-Path $syncScript)) {
         Write-Host "[*] Sinhronizacija servisnog kartona i sesije na Servis Hub..." -ForegroundColor Yellow
         try {
-            & $syncScript -Push -DeviceTag $device.DeviceTag -SerialNumber $device.SerialNumber -DeviceFolder $device.DeviceFolder
+            & $syncScript -Push -DeviceTag $device.DeviceTag -SerialNumber $device.SerialNumber -DeviceFolder $device.DeviceFolder -Channel $effectiveChannel
         } catch {
             Write-Host "[!] Upozorenje pri slanju podataka na Servis Hub: $($_.Exception.Message)" -ForegroundColor Yellow
         }

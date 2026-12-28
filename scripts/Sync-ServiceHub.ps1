@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Dvosmerna sinhronizacija sesija i istorije izmedju Antigravity servisnog asistenta i ServisHub-a.
 .DESCRIPTION
@@ -31,6 +31,8 @@
     Putanja do radnog foldera uredjaja (devices/<DeviceTag>).
 .PARAMETER HubUrl
     Eksplicitni URL ServisHub-a (zaobilazi UDP discovery i podesavanja).
+.PARAMETER Channel
+    Okruzenje ServiceHub servera ('production' ili 'staging'). Podrazumevano iz config/settings.json ili 'production'.
 #>
 
 [CmdletBinding()]
@@ -46,7 +48,9 @@ param (
     [string]$Summary,
     [string]$Status,
     [string[]]$ToolsExecuted,
-    [string]$HubUrl
+    [string]$HubUrl,
+    [ValidateSet('production', 'staging')]
+    [string]$Channel = ''
 )
 
 $ErrorActionPreference = "SilentlyContinue"
@@ -74,6 +78,276 @@ function Get-SettingsData {
     return $null
 }
 
+function Get-SecretsData {
+    param ([string]$RootPath)
+    $secretsPath = Join-Path $RootPath "config\secrets.local.json"
+    if (Test-Path $secretsPath) {
+        try {
+            $raw = [System.IO.File]::ReadAllText($secretsPath, [System.Text.Encoding]::UTF8)
+            return ($raw | ConvertFrom-Json)
+        } catch {}
+    }
+    return $null
+}
+
+function Get-ServisHubChannelConfig {
+    param (
+        [string]$ExplicitChannel,
+        [string]$RootPath
+    )
+
+    $settings = Get-SettingsData -RootPath $RootPath
+    $hubCfg = $null
+    if ($settings -and $settings.PSObject.Properties["servis_hub"]) {
+        $hubCfg = $settings.servis_hub
+    }
+
+    $effectiveChannel = "production"
+    if ($ExplicitChannel) {
+        $candidate = $ExplicitChannel.Trim().ToLowerInvariant()
+        if ($candidate -eq "production" -or $candidate -eq "staging") {
+            $effectiveChannel = $candidate
+        }
+    } elseif ($hubCfg -and $hubCfg.PSObject.Properties["channel"] -and $hubCfg.channel) {
+        $candidate = ([string]$hubCfg.channel).Trim().ToLowerInvariant()
+        if ($candidate -eq "production" -or $candidate -eq "staging") {
+            $effectiveChannel = $candidate
+        }
+    }
+
+    # Podrazumevane vrednosti po kanalu
+    if ($effectiveChannel -eq "staging") {
+        $discoveryPort = 8889
+        $staticUrl = "http://192.168.170.254:8081"
+    } else {
+        $discoveryPort = 8888
+        $staticUrl = "http://192.168.170.254:8080"
+    }
+
+    $autoDiscover = $true
+    if ($hubCfg) {
+        if ($hubCfg.PSObject.Properties["auto_discovery"] -and $null -ne $hubCfg.auto_discovery) {
+            $autoDiscover = [bool]$hubCfg.auto_discovery
+        }
+
+        $channelNode = $null
+        if ($hubCfg.PSObject.Properties["channels"] -and $hubCfg.channels) {
+            $channelProp = $hubCfg.channels.PSObject.Properties[$effectiveChannel]
+            if ($channelProp -and $channelProp.Value) {
+                $channelNode = $channelProp.Value
+            }
+        }
+
+        if ($channelNode) {
+            if ($channelNode.PSObject.Properties["auto_discovery"] -and $null -ne $channelNode.auto_discovery) {
+                $autoDiscover = [bool]$channelNode.auto_discovery
+            }
+            if ($channelNode.PSObject.Properties["discovery_port"] -and $channelNode.discovery_port) {
+                $discoveryPort = [int]$channelNode.discovery_port
+            }
+            if ($channelNode.PSObject.Properties["static_url"] -and $channelNode.static_url) {
+                $staticUrl = [string]$channelNode.static_url
+            }
+        } elseif ($effectiveChannel -eq "production") {
+            # Unazadna kompatibilnost sa starim settings.json bez "channels" bloka (samo za production)
+            if ($hubCfg.PSObject.Properties["discovery_port"] -and $hubCfg.discovery_port) {
+                $discoveryPort = [int]$hubCfg.discovery_port
+            }
+            if ($hubCfg.PSObject.Properties["static_url"] -and $hubCfg.static_url) {
+                $staticUrl = [string]$hubCfg.static_url
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Channel       = $effectiveChannel
+        AutoDiscovery = $autoDiscover
+        DiscoveryPort = $discoveryPort
+        StaticUrl     = $staticUrl.TrimEnd('/')
+    }
+}
+
+function Get-ServisHubClientToken {
+    param (
+        [string]$ChannelName = "production",
+        [string]$RootPath
+    )
+
+    $normalizedChannel = if ($ChannelName) { $ChannelName.Trim().ToLowerInvariant() } else { "production" }
+
+    # 1. Environment promenljive (staging koristi iskljucivo staging token, bez fallback-a na production)
+    if ($normalizedChannel -eq "staging") {
+        if ($env:SERVIS_HUB_STAGING_CLIENT_TOKEN) {
+            return $env:SERVIS_HUB_STAGING_CLIENT_TOKEN.Trim()
+        }
+    } elseif ($env:SERVIS_HUB_CLIENT_TOKEN) {
+        return $env:SERVIS_HUB_CLIENT_TOKEN.Trim()
+    }
+
+    # 2. Lokalni ignorisani config\secrets.local.json
+    $secrets = Get-SecretsData -RootPath $RootPath
+    if ($secrets) {
+        if ($secrets.PSObject.Properties["channels"] -and $secrets.channels) {
+            $chProp = $secrets.channels.PSObject.Properties[$normalizedChannel]
+            if ($chProp -and $chProp.Value -and $chProp.Value.PSObject.Properties["client_token"] -and $chProp.Value.client_token) {
+                return ([string]$chProp.Value.client_token).Trim()
+            }
+        }
+        if ($normalizedChannel -ne "staging" -and $secrets.PSObject.Properties["client_token"] -and $secrets.client_token) {
+            return ([string]$secrets.client_token).Trim()
+        }
+    }
+
+    return ""
+}
+
+function New-ServisHubHeaders {
+    param (
+        [string]$ChannelName = "production",
+        [string]$ClientToken = ""
+    )
+
+    $normalizedChannel = if ($ChannelName) { $ChannelName.Trim().ToLowerInvariant() } else { "production" }
+    $headers = @{
+        "X-Client-System" = "agy-serviser"
+        "X-Environment"   = $normalizedChannel
+    }
+    if ($ClientToken) {
+        $headers["X-ServisHub-Client-Token"] = $ClientToken
+    }
+    return $headers
+}
+
+function Get-HttpStatusCode {
+    param ([object]$ErrorRecord)
+    try {
+        if ($ErrorRecord -and $ErrorRecord.Exception -and $ErrorRecord.Exception.Response) {
+            return [int]$ErrorRecord.Exception.Response.StatusCode
+        }
+    } catch {}
+    return 0
+}
+
+function Write-StagingBanner {
+    param ([string]$ChannelName)
+    if ($ChannelName -eq "staging") {
+        Write-Host "==================================================================" -ForegroundColor Magenta
+        Write-Host "   [STAGING / BETA] AKTIVAN TESTNI KANAL SERVIS HUB-A             " -ForegroundColor Yellow
+        Write-Host "   Svi zahtevi idu iskljucivo na staging okruzenje!               " -ForegroundColor Magenta
+        Write-Host "==================================================================" -ForegroundColor Magenta
+    }
+}
+
+function Test-ServisHubEnvironment {
+    param (
+        [string]$TargetHubUrl,
+        [string]$ExpectedChannel = "production",
+        [hashtable]$Headers = @{}
+    )
+
+    $normalizedExpected = if ($ExpectedChannel) { $ExpectedChannel.Trim().ToLowerInvariant() } else { "production" }
+    $endpoints = @("$TargetHubUrl/api/health", "$TargetHubUrl/api/status")
+
+    $lastError = ""
+    $healthResp = $null
+    $sawHttpResponse = $false
+
+    foreach ($ep in $endpoints) {
+        try {
+            $healthResp = Invoke-RestMethod -Uri $ep -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+            $sawHttpResponse = $true
+            break
+        } catch {
+            $statusCode = Get-HttpStatusCode -ErrorRecord $_
+            if ($statusCode -gt 0) {
+                $sawHttpResponse = $true
+            }
+            if ($statusCode -eq 404 -and $ep -like "*/api/health") {
+                # Fallback na /api/status samo ako /api/health ne postoji
+                continue
+            }
+            if ($statusCode -eq 409) {
+                return [PSCustomObject]@{
+                    Allowed   = $false
+                    Reachable = $true
+                    Blocked   = $true
+                    ServerEnv = "mismatch"
+                    Reason    = "Server je odbio zahtev zbog neslaganja okruzenja (HTTP 409 Conflict)."
+                }
+            }
+            if ($statusCode -eq 401 -or $statusCode -eq 403) {
+                return [PSCustomObject]@{
+                    Allowed   = $false
+                    Reachable = $true
+                    Blocked   = $true
+                    ServerEnv = "unauthorized"
+                    Reason    = "Server je odbio autentifikaciju klijenta (HTTP $statusCode)."
+                }
+            }
+            $lastError = $_.Exception.Message
+            break
+        }
+    }
+
+    $isEmptyResp = ($null -eq $healthResp) -or ($healthResp -is [string] -and [string]::IsNullOrWhiteSpace($healthResp))
+    if ($isEmptyResp) {
+        if ($sawHttpResponse -and $normalizedExpected -eq "staging") {
+            return [PSCustomObject]@{
+                Allowed   = $false
+                Reachable = $true
+                Blocked   = $true
+                ServerEnv = "nepoznato/nedostaje"
+                Reason    = "FAIL-CLOSED BLOKADA: Izabran kanal 'staging', ali server na $TargetHubUrl nije vratio environment (404/prazan odgovor)."
+            }
+        }
+        return [PSCustomObject]@{
+            Allowed   = $true
+            Reachable = $sawHttpResponse
+            Blocked   = $false
+            ServerEnv = if ($sawHttpResponse) { "legacy-unspecified" } else { "" }
+            Reason    = $lastError
+        }
+    }
+
+    $serverEnv = ""
+    if ($healthResp.PSObject.Properties["environment"] -and $healthResp.environment) {
+        $serverEnv = ([string]$healthResp.environment).Trim().ToLowerInvariant()
+    } elseif ($healthResp.PSObject.Properties["env"] -and $healthResp.env) {
+        $serverEnv = ([string]$healthResp.env).Trim().ToLowerInvariant()
+    }
+
+    if ($normalizedExpected -eq "staging") {
+        if ($serverEnv -ne "staging") {
+            $reported = if ($serverEnv) { $serverEnv } else { "nepoznato/nedostaje" }
+            return [PSCustomObject]@{
+                Allowed   = $false
+                Reachable = $true
+                Blocked   = $true
+                ServerEnv = $reported
+                Reason    = "FAIL-CLOSED BLOKADA: Izabran kanal 'staging', ali server na $TargetHubUrl prijavljuje environment='$reported'."
+            }
+        }
+    } else {
+        if ($serverEnv -eq "staging") {
+            return [PSCustomObject]@{
+                Allowed   = $false
+                Reachable = $true
+                Blocked   = $true
+                ServerEnv = $serverEnv
+                Reason    = "FAIL-CLOSED BLOKADA: Izabran kanal 'production', ali server na $TargetHubUrl prijavljuje environment='staging'."
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Allowed   = $true
+        Reachable = $true
+        Blocked   = $false
+        ServerEnv = if ($serverEnv) { $serverEnv } else { "legacy-unspecified" }
+        Reason    = ""
+    }
+}
+
 function Get-PendingQueueDir {
     param ([string]$RootPath)
     $dir = Join-Path $RootPath "pending_sync"
@@ -98,11 +372,13 @@ function Get-PendingQueueDir {
 function Find-ServisHubUdp {
     param (
         [int]$Port = 8888,
-        [int]$TimeoutMs = 1500
+        [int]$TimeoutMs = 1500,
+        [string]$ExpectedChannel = "production"
     )
 
     $discoveredUrl = $null
     $udpClient = $null
+    $normalizedExpected = if ($ExpectedChannel) { $ExpectedChannel.Trim().ToLowerInvariant() } else { "production" }
 
     try {
         $udpClient = New-Object System.Net.Sockets.UdpClient
@@ -114,29 +390,56 @@ function Find-ServisHubUdp {
         $payload = [System.Text.Encoding]::UTF8.GetBytes("SERVIS_HUB_DISCOVER SERVIS_DISCOVER GWADT_DISCOVER")
         [void]$udpClient.Send($payload, $payload.Length, $broadcastEp)
 
-        $remoteEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
-        $recvBytes = $udpClient.Receive([ref]$remoteEp)
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+            $remainingMs = [int]($TimeoutMs - $sw.ElapsedMilliseconds)
+            if ($remainingMs -le 0) { break }
+            $udpClient.Client.ReceiveTimeout = $remainingMs
 
-        if ($recvBytes -and $recvBytes.Length -gt 0) {
-            $respText = [System.Text.Encoding]::UTF8.GetString($recvBytes).Trim()
-            $senderIp = $remoteEp.Address.ToString()
+            $remoteEp = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+            $recvBytes = $udpClient.Receive([ref]$remoteEp)
 
-            # Pokusaj 1: Parsiranje kao JSON odgovor
-            try {
-                $jsonResp = $respText | ConvertFrom-Json -ErrorAction Stop
-                if ($jsonResp.url) {
-                    $discoveredUrl = $jsonResp.url
-                } elseif ($jsonResp.port) {
-                    $hostIp = if ($jsonResp.ip) { $jsonResp.ip } elseif ($jsonResp.host) { $jsonResp.host } else { $senderIp }
-                    $discoveredUrl = "http://${hostIp}:$($jsonResp.port)"
+            if ($recvBytes -and $recvBytes.Length -gt 0) {
+                $respText = [System.Text.Encoding]::UTF8.GetString($recvBytes).Trim()
+                $senderIp = $remoteEp.Address.ToString()
+                $candidateUrl = $null
+                $offerEnv = ""
+
+                # Pokusaj 1: Parsiranje kao JSON odgovor
+                try {
+                    $jsonResp = $respText | ConvertFrom-Json -ErrorAction Stop
+                    if ($jsonResp.PSObject.Properties["environment"] -and $jsonResp.environment) {
+                        $offerEnv = ([string]$jsonResp.environment).Trim().ToLowerInvariant()
+                    } elseif ($jsonResp.PSObject.Properties["env"] -and $jsonResp.env) {
+                        $offerEnv = ([string]$jsonResp.env).Trim().ToLowerInvariant()
+                    }
+                    if ($jsonResp.url) {
+                        $candidateUrl = [string]$jsonResp.url
+                    } elseif ($jsonResp.port) {
+                        $hostIp = if ($jsonResp.ip) { $jsonResp.ip } elseif ($jsonResp.host) { $jsonResp.host } else { $senderIp }
+                        $candidateUrl = "http://${hostIp}:$($jsonResp.port)"
+                    }
+                } catch {}
+
+                # Pokusaj 2: Tekstualni odgovori tipa "GWADT_HUB_OFFER port=8080 env=staging"
+                if (-not $offerEnv -and $respText -match "(?i)\benv=([a-z0-9_-]+)") {
+                    $offerEnv = $matches[1].Trim().ToLowerInvariant()
                 }
-            } catch {}
-
-            # Pokusaj 2: Tekstualni odgovori tipa "GWADT_HUB_OFFER port=8080..."
-            if (-not $discoveredUrl) {
-                if ($respText -match "port=(\d+)") {
+                if (-not $candidateUrl -and $respText -match "port=(\d+)") {
                     $httpPort = $matches[1]
-                    $discoveredUrl = "http://${senderIp}:${httpPort}"
+                    $candidateUrl = "http://${senderIp}:${httpPort}"
+                }
+
+                if ($candidateUrl) {
+                    # Filtriranje po env= tagu: staging prihvata samo env=staging, production odbija env=staging
+                    if ($normalizedExpected -eq "staging" -and $offerEnv -ne "staging") {
+                        continue
+                    }
+                    if ($normalizedExpected -eq "production" -and $offerEnv -eq "staging") {
+                        continue
+                    }
+                    $discoveredUrl = $candidateUrl
+                    break
                 }
             }
         }
@@ -154,39 +457,24 @@ function Find-ServisHubUdp {
 function Resolve-HubUrl {
     param (
         [string]$ExplicitUrl,
-        [string]$RootPath
+        [string]$RootPath,
+        [string]$ChannelName = ""
     )
 
     if ($ExplicitUrl) {
         return $ExplicitUrl.TrimEnd('/')
     }
 
-    $settings = Get-SettingsData -RootPath $RootPath
+    $chCfg = Get-ServisHubChannelConfig -ExplicitChannel $ChannelName -RootPath $RootPath
 
-    $autoDiscover = $true
-    $discoveryPort = 8888
-    $staticUrl = "http://localhost:8000"
-
-    if ($settings -and $settings.servis_hub) {
-        if ($null -ne $settings.servis_hub.auto_discovery) {
-            $autoDiscover = [bool]$settings.servis_hub.auto_discovery
-        }
-        if ($settings.servis_hub.discovery_port) {
-            $discoveryPort = [int]$settings.servis_hub.discovery_port
-        }
-        if ($settings.servis_hub.static_url) {
-            $staticUrl = [string]$settings.servis_hub.static_url
-        }
-    }
-
-    if ($autoDiscover) {
-        $discovered = Find-ServisHubUdp -Port $discoveryPort -TimeoutMs 1500
+    if ($chCfg.AutoDiscovery) {
+        $discovered = Find-ServisHubUdp -Port $chCfg.DiscoveryPort -TimeoutMs 1500 -ExpectedChannel $chCfg.Channel
         if ($discovered) {
             return $discovered.TrimEnd('/')
         }
     }
 
-    return $staticUrl.TrimEnd('/')
+    return $chCfg.StaticUrl.TrimEnd('/')
 }
 
 # -----------------------------------------------------------------------------
@@ -339,7 +627,7 @@ function Export-HubHistoryMarkdown {
     [void]$sb.AppendLine("> Koristi ove nalaze za prepoznavanje recidivnih kvarova i prethodnih zahvata.")
     [void]$sb.AppendLine("")
     [void]$sb.AppendLine("- **Proizvodjac i Model:** $($History.manufacturer) $($History.model)")
-    [void]$sb.AppendLine("- **Serijski Broj:** `$($History.serial_number)`")
+    [void]$sb.AppendLine(('- **Serijski Broj:** `{0}`' -f $History.serial_number))
     [void]$sb.AppendLine("- **Prvi Prijem:** $($History.first_seen)")
     [void]$sb.AppendLine("- **Poslednji Prijem:** $($History.last_seen)")
     [void]$sb.AppendLine("- **Ukupno Prethodnih Intervencija:** $($History.total_interventions)")
@@ -445,7 +733,8 @@ function Invoke-HubPull {
         [string]$TargetHubUrl,
         [string]$TargetDeviceTag,
         [string]$TargetSerial,
-        [string]$TargetFolder
+        [string]$TargetFolder,
+        [hashtable]$Headers = @{}
     )
 
     if ($TargetFolder -and (Test-Path $TargetFolder)) {
@@ -477,8 +766,20 @@ function Invoke-HubPull {
     Write-Host "    Povezujem se na: $pullUrl" -ForegroundColor DarkGray
 
     try {
-        $response = Invoke-RestMethod -Uri $pullUrl -Method Get -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+        $response = Invoke-RestMethod -Uri $pullUrl -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
     } catch {
+        $statusCode = Get-HttpStatusCode -ErrorRecord $_
+        if ($statusCode -eq 409) {
+            Write-Host "[X] BLOKADA: ServisHub odbija zahtev zbog neslaganja okruzenja (HTTP 409 Conflict)." -ForegroundColor Red
+            return [PSCustomObject]@{
+                Success       = $false
+                SentOnline    = $false
+                Blocked       = $true
+                is_registered = $false
+                DeviceTag     = $TargetDeviceTag
+                Reason        = "HTTP 409 Conflict: neslaganje okruzenja."
+            }
+        }
         Write-Host "[!] Upozorenje: ServisHub nije dostupan na $TargetHubUrl ($($_.Exception.Message))" -ForegroundColor Yellow
         Write-Host "    Nastavlja se rad sa lokalnim servisnim podacima sa USB medijuma." -ForegroundColor Gray
         return $null
@@ -537,7 +838,7 @@ function Invoke-HubPull {
         if ($TargetSerial -and $TargetSerial -ne "UNKNOWN" -and $TargetDeviceTag) {
             $fallbackSerialUrl = "$TargetHubUrl/api/devices/by-serial/$([System.Uri]::EscapeDataString($TargetSerial))/history"
             try {
-                $fallbackResp = Invoke-RestMethod -Uri $fallbackSerialUrl -Method Get -UseBasicParsing -TimeoutSec 3 -ErrorAction SilentlyContinue
+                $fallbackResp = Invoke-RestMethod -Uri $fallbackSerialUrl -Method Get -Headers $Headers -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
                 if ($fallbackResp -and $fallbackResp.is_registered -eq $true) {
                     $foundBySerial = $true
                     $response = $fallbackResp
@@ -549,7 +850,20 @@ function Invoke-HubPull {
                         Merge-HubDnevnik -History $response -TargetFolder $TargetFolder
                     }
                 }
-            } catch {}
+            } catch {
+                $fbStatus = Get-HttpStatusCode -ErrorRecord $_
+                if ($fbStatus -eq 409) {
+                    Write-Host "[X] BLOKADA: ServisHub odbija fallback pretragu po serijskom broju (HTTP 409 Conflict)." -ForegroundColor Red
+                    return [PSCustomObject]@{
+                        Success       = $false
+                        SentOnline    = $false
+                        Blocked       = $true
+                        is_registered = $false
+                        DeviceTag     = $TargetDeviceTag
+                        Reason        = "HTTP 409 Conflict: neslaganje okruzenja."
+                    }
+                }
+            }
         }
 
         if (-not $foundBySerial) {
@@ -574,7 +888,8 @@ function Invoke-HubRegister {
         [string]$TargetSerial,
         [string]$TargetFolder,
         [string]$Status = "U_DIJAGNOSTICI",
-        [string]$PendingDir
+        [string]$PendingDir,
+        [hashtable]$Headers = @{}
     )
 
     if (-not $TargetDeviceTag -and $TargetFolder) {
@@ -617,7 +932,7 @@ function Invoke-HubRegister {
     Write-Host "    Destinacija: $regUrl" -ForegroundColor DarkGray
 
     try {
-        $resp = Invoke-RestMethod -Uri $regUrl -Method Post -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri $regUrl -Method Post -Headers $Headers -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
         Write-Host "[OK] Novi servisni karton uspesno otvoren na Servis Hub-u (Status: $Status)." -ForegroundColor Green
         return [PSCustomObject]@{
             Success    = $true
@@ -626,6 +941,17 @@ function Invoke-HubRegister {
             Action     = $resp.action
         }
     } catch {
+        $statusCode = Get-HttpStatusCode -ErrorRecord $_
+        if ($statusCode -eq 409) {
+            Write-Host "[X] BLOKADA: ServisHub odbija registraciju zbog neslaganja okruzenja (HTTP 409 Conflict)." -ForegroundColor Red
+            return [PSCustomObject]@{
+                Success    = $false
+                SentOnline = $false
+                Blocked    = $true
+                DeviceTag  = $TargetDeviceTag
+                Action     = "blocked_env_mismatch"
+            }
+        }
         Write-Host "[!] Servis Hub nije dostupan za registraciju ($($_.Exception.Message))." -ForegroundColor Yellow
         Write-Host "[*] Cuvanje registracije u lokalni red cekanja (offline queue)..." -ForegroundColor Yellow
 
@@ -659,7 +985,8 @@ function Invoke-HubCheckpoint {
         [string]$Summary,
         [string]$Status = "U_DIJAGNOSTICI",
         [string[]]$ToolsExecuted = @(),
-        [string]$PendingDir
+        [string]$PendingDir,
+        [hashtable]$Headers = @{}
     )
 
     if (-not $TargetDeviceTag -and $TargetFolder) {
@@ -718,7 +1045,7 @@ function Invoke-HubCheckpoint {
     Write-Host "[*] Slanje checkpoint-a na Servis Hub..." -ForegroundColor Cyan
 
     try {
-        $resp = Invoke-RestMethod -Uri $cpUrl -Method Post -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri $cpUrl -Method Post -Headers $Headers -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
         Write-Host "[OK] Checkpoint uspesno poslat na Servis Hub (Status: $Status)." -ForegroundColor Green
         return [PSCustomObject]@{
             Success      = $true
@@ -727,6 +1054,17 @@ function Invoke-HubCheckpoint {
             CheckpointId = $checkpointId
         }
     } catch {
+        $statusCode = Get-HttpStatusCode -ErrorRecord $_
+        if ($statusCode -eq 409) {
+            Write-Host "[X] BLOKADA: ServisHub odbija checkpoint zbog neslaganja okruzenja (HTTP 409 Conflict)." -ForegroundColor Red
+            return [PSCustomObject]@{
+                Success      = $false
+                SentOnline   = $false
+                Blocked      = $true
+                DeviceTag    = $TargetDeviceTag
+                CheckpointId = $checkpointId
+            }
+        }
         Write-Host "[!] Slanje checkpoint-a na Servis Hub nije uspelo ($($_.Exception.Message))." -ForegroundColor Yellow
         Write-Host "[*] Cuvanje checkpoint-a u offline red cekanja..." -ForegroundColor Yellow
 
@@ -752,7 +1090,8 @@ function Invoke-HubCheckpoint {
 function Invoke-HubFlushPending {
     param (
         [string]$TargetHubUrl,
-        [string]$PendingDir
+        [string]$PendingDir,
+        [hashtable]$Headers = @{}
     )
 
     if (-not (Test-Path $PendingDir)) { return }
@@ -789,11 +1128,16 @@ function Invoke-HubFlushPending {
                 $pushUrl = "$TargetHubUrl/api/devices/$encodedTag/agy-session"
             }
 
-            $resp = Invoke-RestMethod -Uri $pushUrl -Method Post -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+            $resp = Invoke-RestMethod -Uri $pushUrl -Method Post -Headers $Headers -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
 
             Remove-Item $file.FullName -Force -ErrorAction SilentlyContinue
             Write-Host "  [OK] Sinhronizovano i uklonjeno iz reda cekanja: $($file.Name)" -ForegroundColor Green
         } catch {
+            $statusCode = Get-HttpStatusCode -ErrorRecord $_
+            if ($statusCode -eq 409) {
+                Write-Host "  [X] BLOKADA (HTTP 409 Conflict) pri slanju $($file.Name) - neslaganje okruzenja! Red cekanja je sacuvan." -ForegroundColor Red
+                break
+            }
             Write-Host "  [!] Neuspesno slanje za $($file.Name): $($_.Exception.Message)" -ForegroundColor Red
             Write-Host "      Prekidam praznjenje reda cekanja dok se veza sa ServisHub-om ne stabilizuje." -ForegroundColor Yellow
             break
@@ -807,7 +1151,8 @@ function Invoke-HubPush {
         [string]$TargetDeviceTag,
         [string]$TargetSerial,
         [string]$TargetFolder,
-        [string]$PendingDir
+        [string]$PendingDir,
+        [hashtable]$Headers = @{}
     )
 
     if (-not $TargetFolder -or -not (Test-Path $TargetFolder)) {
@@ -879,10 +1224,21 @@ function Invoke-HubPush {
 
     $sentOnline = $false
     try {
-        $resp = Invoke-RestMethod -Uri $pushUrl -Method Post -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+        $resp = Invoke-RestMethod -Uri $pushUrl -Method Post -Headers $Headers -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
         $sentOnline = $true
         Write-Host "[OK] Servisna sesija uspesno arhivirana na ServisHub ($TargetHubUrl)." -ForegroundColor Green
     } catch {
+        $statusCode = Get-HttpStatusCode -ErrorRecord $_
+        if ($statusCode -eq 409) {
+            Write-Host "[X] BLOKADA: ServisHub odbija sesiju zbog neslaganja okruzenja (HTTP 409 Conflict)." -ForegroundColor Red
+            return [PSCustomObject]@{
+                Success    = $false
+                SentOnline = $false
+                Blocked    = $true
+                DeviceTag  = $effectiveTag
+                SessionId  = $sessionId
+            }
+        }
         $sentOnline = $false
         Write-Host "[!] Slanje na ServisHub nije uspelo: $($_.Exception.Message)" -ForegroundColor Yellow
         Write-Host "[*] Cuvanje sesije u lokalni red cekanja (offline queue)..." -ForegroundColor Yellow
@@ -903,7 +1259,7 @@ function Invoke-HubPush {
 
     # Ako je slanje uspelo, odmah pokusavamo praznjenje eventualnih prethodnih zaostalih sesija
     if ($sentOnline) {
-        Invoke-HubFlushPending -TargetHubUrl $TargetHubUrl -PendingDir $PendingDir
+        Invoke-HubFlushPending -TargetHubUrl $TargetHubUrl -PendingDir $PendingDir -Headers $Headers
     }
 
     return [PSCustomObject]@{
@@ -920,51 +1276,85 @@ function Invoke-HubPush {
 
 $usbRoot = Get-UsbRoot
 $pendingDir = Get-PendingQueueDir -RootPath $usbRoot
-$effectiveHubUrl = Resolve-HubUrl -ExplicitUrl $HubUrl -RootPath $usbRoot
+$channelConfig = Get-ServisHubChannelConfig -ExplicitChannel $Channel -RootPath $usbRoot
+$effectiveChannel = $channelConfig.Channel
+$effectiveHubUrl = Resolve-HubUrl -ExplicitUrl $HubUrl -RootPath $usbRoot -ChannelName $effectiveChannel
+$clientToken = Get-ServisHubClientToken -ChannelName $effectiveChannel -RootPath $usbRoot
+$hubHeaders = New-ServisHubHeaders -ChannelName $effectiveChannel -ClientToken $clientToken
+$effectiveStatus = if ($Status) { $Status } else { "U_DIJAGNOSTICI" }
+
+Write-StagingBanner -ChannelName $effectiveChannel
+
+# Pre-flight provera okruzenja za sve akcije (fail-closed zastita od cross-env mesanja)
+$hasAction = ($Pull -or $Push -or $Register -or $Checkpoint -or $FlushPending)
+if ($hasAction) {
+    $envCheck = Test-ServisHubEnvironment -TargetHubUrl $effectiveHubUrl -ExpectedChannel $effectiveChannel -Headers $hubHeaders
+    if (-not $envCheck.Allowed) {
+        Write-Host "==================================================================" -ForegroundColor Red
+        Write-Host "[X] $($envCheck.Reason)" -ForegroundColor Red
+        Write-Host "    Zahtev ka Servis Hub-u ($effectiveHubUrl) je BLOKIRAN." -ForegroundColor Yellow
+        Write-Host "==================================================================" -ForegroundColor Red
+        return [PSCustomObject]@{
+            Success    = $false
+            SentOnline = $false
+            Blocked    = $true
+            Channel    = $effectiveChannel
+            ServerEnv  = $envCheck.ServerEnv
+            Reason     = $envCheck.Reason
+        }
+    }
+}
 
 # Rutiranje po parametrima
 if ($Pull) {
     Invoke-HubPull -TargetHubUrl $effectiveHubUrl `
                    -TargetDeviceTag $DeviceTag `
                    -TargetSerial $SerialNumber `
-                   -TargetFolder $DeviceFolder
+                   -TargetFolder $DeviceFolder `
+                   -Headers $hubHeaders
 } elseif ($Push) {
     Invoke-HubPush -TargetHubUrl $effectiveHubUrl `
                    -TargetDeviceTag $DeviceTag `
                    -TargetSerial $SerialNumber `
                    -TargetFolder $DeviceFolder `
-                   -PendingDir $pendingDir
+                   -PendingDir $pendingDir `
+                   -Headers $hubHeaders
 } elseif ($Register) {
     Invoke-HubRegister -TargetHubUrl $effectiveHubUrl `
                        -TargetDeviceTag $DeviceTag `
                        -TargetSerial $SerialNumber `
                        -TargetFolder $DeviceFolder `
-                       -Status (if ($Status) { $Status } else { "U_DIJAGNOSTICI" }) `
-                       -PendingDir $pendingDir
+                       -Status $effectiveStatus `
+                       -PendingDir $pendingDir `
+                       -Headers $hubHeaders
 } elseif ($Checkpoint) {
     Invoke-HubCheckpoint -TargetHubUrl $effectiveHubUrl `
                          -TargetDeviceTag $DeviceTag `
                          -TargetSerial $SerialNumber `
                          -TargetFolder $DeviceFolder `
                          -Summary $Summary `
-                         -Status (if ($Status) { $Status } else { "U_DIJAGNOSTICI" }) `
+                         -Status $effectiveStatus `
                          -ToolsExecuted $ToolsExecuted `
-                         -PendingDir $pendingDir
+                         -PendingDir $pendingDir `
+                         -Headers $hubHeaders
 } elseif ($FlushPending) {
-    Write-Host "[*] Pokrecem rucno praznjenje offline reda cekanja na: $effectiveHubUrl" -ForegroundColor Cyan
-    Invoke-HubFlushPending -TargetHubUrl $effectiveHubUrl -PendingDir $pendingDir
+    Write-Host "[*] Pokrecem rucno praznjenje offline reda cekanja na: $effectiveHubUrl (kanal: $effectiveChannel)" -ForegroundColor Cyan
+    Invoke-HubFlushPending -TargetHubUrl $effectiveHubUrl -PendingDir $pendingDir -Headers $hubHeaders
 } else {
     Write-Host "==================================================================" -ForegroundColor Cyan
     Write-Host "          SINHRONIZACIJA SA SERVIS HUB-OM (ADR-0003 / ADR-0004)   " -ForegroundColor Yellow
     Write-Host "==================================================================" -ForegroundColor Cyan
+    Write-Host "Aktivni kanal:         $effectiveChannel" -ForegroundColor White
     Write-Host "Aktivni ServisHub URL: $effectiveHubUrl" -ForegroundColor White
-    Write-Host "Offline red cekanja:  $pendingDir" -ForegroundColor Gray
+    Write-Host "Discovery UDP port:    $($channelConfig.DiscoveryPort)" -ForegroundColor Gray
+    Write-Host "Klijentski token:      $(if ($clientToken) { 'UCITAN' } else { 'NIJE PODESEN' })" -ForegroundColor Gray
+    Write-Host "Offline red cekanja:   $pendingDir" -ForegroundColor Gray
     Write-Host ""
     Write-Host "Upotreba:" -ForegroundColor Yellow
-    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Pull -DeviceTag <Tag> [-SerialNumber <SN>]" -ForegroundColor White
-    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Register -DeviceFolder <Path> [-Status <Status>]" -ForegroundColor White
-    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Checkpoint -DeviceFolder <Path> -Summary <Text> [-Status <Status>]" -ForegroundColor White
-    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Push -DeviceFolder <Path>" -ForegroundColor White
-    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -FlushPending" -ForegroundColor White
+    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Pull -DeviceTag <Tag> [-SerialNumber <SN>] [-Channel <production|staging>]" -ForegroundColor White
+    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Register -DeviceFolder <Path> [-Status <Status>] [-Channel <production|staging>]" -ForegroundColor White
+    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Checkpoint -DeviceFolder <Path> -Summary <Text> [-Status <Status>] [-Channel <production|staging>]" -ForegroundColor White
+    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -Push -DeviceFolder <Path> [-Channel <production|staging>]" -ForegroundColor White
+    Write-Host "  .\scripts\Sync-ServiceHub.ps1 -FlushPending [-Channel <production|staging>]" -ForegroundColor White
     Write-Host "==================================================================" -ForegroundColor Cyan
 }

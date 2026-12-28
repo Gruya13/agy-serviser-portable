@@ -249,10 +249,10 @@ jobs:
 
             if gh release view "${TAG}" >/dev/null 2>&1; then
               gh release upload "${TAG}" "${ZIP_FILE}" "${MANIFEST_FILE}" "${SUMS_FILE}" --clobber
-              gh release edit "${TAG}" --prerelease --title "AGY Serviser Staging Latest" --notes "${NOTES}"
+              gh release edit "${TAG}" --target "${GITHUB_SHA}" --prerelease --title "AGY Serviser Staging Latest" --notes "${NOTES}"
             else
               gh release create "${TAG}" "${ZIP_FILE}" "${MANIFEST_FILE}" "${SUMS_FILE}" \
-                --prerelease --title "AGY Serviser Staging Latest" --notes "${NOTES}"
+                --target "${GITHUB_SHA}" --prerelease --title "AGY Serviser Staging Latest" --notes "${NOTES}"
             fi
           else
             gh release create "${TAG}" "${ZIP_FILE}" "${MANIFEST_FILE}" "${SUMS_FILE}" \

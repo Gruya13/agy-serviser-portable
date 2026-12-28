@@ -165,4 +165,7 @@ Ovaj dokument sadrži hronološki pregled svih implementacija, refaktorisanja i 
   - `scripts/Sync-ServiceHub.ps1`: `Invoke-HubPull` na HTTP `409` (primarni i serial-fallback poziv) vraća `Blocked = $true` objekat umesto `$null`; `Test-ServisHubEnvironment` prati `$sawHttpResponse` i fail-closed blokira `staging` na `404/404` ili prazan `200` odgovor.
 - **Release Pipeline (`WIS-TASK-285`):**
   - `.github/workflows/ci.yml`: Dodat `publish-release` job (`needs: [e2e-tests]`, `permissions: contents: write`) koji pakuje čist portable ZIP (`agy-serviser-<channel>.zip`, bez `.git/`, `.github/`, `tests/`, `pending_sync/`, `devices/`, `secrets.local.json`, `__pycache__/`, uz obaveznu proveru protiv tajni), generiše `release-manifest.json` i `SHA256SUMS.txt` i objavljuje `staging-latest` pre-release na `staging` grani odnosno immutable `v<version>-<short_sha>` release na `main` grani.
+- **Izolacija staging tokena i `targetCommitish` (`WIS-TASK-286`):**
+  - `.github/workflows/ci.yml`: Dodat `--target "${GITHUB_SHA}"` pri kreiranju i ažuriranju `staging-latest` release-a.
+  - `scripts/Sync-ServiceHub.ps1` i `tests/test_e2e_sync.py`: U `staging` modu `Get-ServisHubClientToken` koristi isključivo `SERVIS_HUB_STAGING_CLIENT_TOKEN` ili `channels.staging.client_token` (uklonjen fallback na produkcijski `SERVIS_HUB_CLIENT_TOKEN` i globalni `client_token`).
 

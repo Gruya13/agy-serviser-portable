@@ -175,11 +175,12 @@ function Get-ServisHubClientToken {
 
     $normalizedChannel = if ($ChannelName) { $ChannelName.Trim().ToLowerInvariant() } else { "production" }
 
-    # 1. Environment promenljive
-    if ($normalizedChannel -eq "staging" -and $env:SERVIS_HUB_STAGING_CLIENT_TOKEN) {
-        return $env:SERVIS_HUB_STAGING_CLIENT_TOKEN.Trim()
-    }
-    if ($env:SERVIS_HUB_CLIENT_TOKEN) {
+    # 1. Environment promenljive (staging koristi iskljucivo staging token, bez fallback-a na production)
+    if ($normalizedChannel -eq "staging") {
+        if ($env:SERVIS_HUB_STAGING_CLIENT_TOKEN) {
+            return $env:SERVIS_HUB_STAGING_CLIENT_TOKEN.Trim()
+        }
+    } elseif ($env:SERVIS_HUB_CLIENT_TOKEN) {
         return $env:SERVIS_HUB_CLIENT_TOKEN.Trim()
     }
 
@@ -192,7 +193,7 @@ function Get-ServisHubClientToken {
                 return ([string]$chProp.Value.client_token).Trim()
             }
         }
-        if ($secrets.PSObject.Properties["client_token"] -and $secrets.client_token) {
+        if ($normalizedChannel -ne "staging" -and $secrets.PSObject.Properties["client_token"] -and $secrets.client_token) {
             return ([string]$secrets.client_token).Trim()
         }
     }

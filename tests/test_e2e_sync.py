@@ -278,9 +278,10 @@ class AgySyncClient:
             st_tok = os.environ.get("SERVIS_HUB_STAGING_CLIENT_TOKEN", "").strip()
             if st_tok:
                 return st_tok
-        gen_tok = os.environ.get("SERVIS_HUB_CLIENT_TOKEN", "").strip()
-        if gen_tok:
-            return gen_tok
+        else:
+            gen_tok = os.environ.get("SERVIS_HUB_CLIENT_TOKEN", "").strip()
+            if gen_tok:
+                return gen_tok
 
         secrets_path = os.path.join(usb_root, "config", "secrets.local.json")
         if os.path.isfile(secrets_path):
@@ -293,9 +294,10 @@ class AgySyncClient:
                         ch_tok = str(channels[norm_ch].get("client_token") or "").strip()
                         if ch_tok:
                             return ch_tok
-                    top_tok = str(secrets.get("client_token") or "").strip()
-                    if top_tok:
-                        return top_tok
+                    if norm_ch != "staging":
+                        top_tok = str(secrets.get("client_token") or "").strip()
+                        if top_tok:
+                            return top_tok
             except Exception:
                 pass
         return ""
@@ -1881,7 +1883,13 @@ class TestServisHubChannelsAndSecurity(unittest.TestCase):
 
         os.environ["SERVIS_HUB_CLIENT_TOKEN"] = "tok-env-generic"
         self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "production"), "tok-env-generic")
-        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "tok-env-generic")
+        # Staging NE sme da padne na produkcijski SERVIS_HUB_CLIENT_TOKEN
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "tok-stg-file")
+
+        # Bez channels.staging.client_token, staging ne sme da uzme ni globalni client_token ni prod env
+        with open(os.path.join(self.tmp_usb, "config", "secrets.local.json"), "w", encoding="utf-8") as f:
+            json.dump({"client_token": "tok-global", "channels": {"production": {"client_token": "tok-prod-file"}}}, f)
+        self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "")
 
         os.environ["SERVIS_HUB_STAGING_CLIENT_TOKEN"] = "tok-env-staging"
         self.assertEqual(AgySyncClient.load_client_token(self.tmp_usb, "staging"), "tok-env-staging")

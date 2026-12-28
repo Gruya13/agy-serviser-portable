@@ -11,8 +11,11 @@ data/
 devices/
 pending_sync/
 
-# Lokalno generisane kontrolne sume i USB vakcinacija
+# Lokalno generisane kontrolne sume, lokalne tajne i USB vakcinacija
 config/checksums.json
+config/secrets.local.json
+secrets.local.json
+*.secrets.json
 autorun.inf/
 
 # Izvršni fajlovi (veliki binarni fajlovi se preuzimaju na USB)

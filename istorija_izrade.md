@@ -140,3 +140,25 @@ Ovaj dokument sadrži hronološki pregled svih implementacija, refaktorisanja i 
   - Kreiran `wiki/decisions/ADR-0004-preflight-registration-and-live-checkpoint.md`.
   - Ažuriran `wiki/index.md` i `README.md`.
 
+### [2026-12-28 11:45] - Faza 2C: Usklađivanje sa ServiceHub main/staging kanalima i fail-closed zaštitom
+- **Grana i konfiguracija:**
+  - Kreirana i objavljena `staging` grana na `origin staging` (sve izmene izolovane van `main`).
+  - `config/settings.json`: Zamenjen zastareli `http://localhost:8000` strukturom sa `channel` (`production`), `discovery_port: 8888`, `static_url: "http://192.168.170.254:8080"` i `channels` blokom za `production` (`8888`/`8080`) i `staging` (`8889`/`8081`).
+  - `.gitignore`: Dodati `config/secrets.local.json`, `secrets.local.json` i `*.secrets.json`.
+  - Dodat `config/secrets.local.example.json` sa praznim placeholder poljima za `client_token`.
+- **Klijentske skripte (Windows PowerShell 5.1 kompatibilno):**
+  - `scripts/Sync-ServiceHub.ps1`:
+    - Dodat parametar `-Channel` (`production`/`staging`, podrazumevano iz `config/settings.json` ili `production`) i pomoćna funkcija `Get-ServisHubChannelConfig` (sa unazadnom kompatibilnošću za stari `settings.json` samo za `production`).
+    - Proširen `Find-ServisHubUdp` za filtriranje po `env=` tagu (u `staging` modu prihvata isključivo `env=staging`, u `production` modu odbija `env=staging`).
+    - Dodato učitavanje `client_token` (`Get-ServisHubClientToken`) iz `SERVIS_HUB_STAGING_CLIENT_TOKEN` / `SERVIS_HUB_CLIENT_TOKEN` ili lokalnog ignorisanog `config/secrets.local.json`.
+    - Svi HTTP pozivi šalju `X-Client-System: agy-serviser`, `X-Environment: <channel>` i opciono `X-ServisHub-Client-Token`.
+    - Implementirana fail-closed pre-flight provera `Test-ServisHubEnvironment` (`GET /api/health` sa fallback-om na `/api/status` samo ako `/api/health` vrati 404) i rukovanje HTTP 409 Conflict odgovorom.
+    - Dodat uočljiv `[STAGING / BETA]` konzolni baner kada je aktiviran `staging` kanal.
+    - Ispravljene postojeće PS 5.1 zamke u `Export-HubHistoryMarkdown` (escaping znaka `` ` ``) i argumentima `-Status`.
+  - `Start-ServisAI.ps1` i `Start-ServisAI.bat`:
+    - Dodata podrška za prosleđivanje `-Channel staging` (kao i `-Staging`/`--channel staging`), `[STAGING / BETA]` naslov prozora i baner, te eksplicitno prosleđivanje `-Channel $effectiveChannel` ka `Sync-ServiceHub.ps1`.
+    - U `.bat` fajlu zagrade unutar `if` bloka pravilno escape-ovane (`^(8889 / 8081^)`).
+- **Testovi i CI/CD:**
+  - `tests/test_e2e_sync.py`: Proširen novom test klasom `TestServisHubChannelsAndSecurity` (8 novih testova: kanali, backward-compat, tokeni, header-i, cross-env mismatch/409, `/api/health`→`/api/status` fallback, UDP `env=` filtriranje, statička PS 5.1 provera).
+  - `.github/workflows/ci.yml`: Proširen na `staging` granu, validaciju JSON konfiguracije, statičku proveru PS 5.1 ograničenja i `git diff --check`.
+

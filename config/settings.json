@@ -4,8 +4,19 @@
   "telemetry": false,
   "system_instructions_file": "AGENTS.md",
   "servis_hub": {
+    "channel": "production",
     "auto_discovery": true,
     "discovery_port": 8888,
-    "static_url": "http://localhost:8000"
+    "static_url": "http://192.168.170.254:8080",
+    "channels": {
+      "production": {
+        "discovery_port": 8888,
+        "static_url": "http://192.168.170.254:8080"
+      },
+      "staging": {
+        "discovery_port": 8889,
+        "static_url": "http://192.168.170.254:8081"
+      }
+    }
   }
 }

@@ -2,13 +2,13 @@ name: E2E Sync & Integrity Tests
 
 on:
   push:
-    branches: [ main, master, development ]
+    branches: [ main, staging, master, development ]
   pull_request:
-    branches: [ main, master, development ]
+    branches: [ main, staging, master, development ]
 
 jobs:
   e2e-tests:
-    name: E2E Protocol Verification (11 Scenarios)
+    name: E2E Protocol, Channel & PS 5.1 Verification
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -19,7 +19,34 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run E2E Sync & ADR-0003/0004 Test Suite
+      - name: Validate JSON configuration files
+        run: |
+          python3 -m json.tool config/settings.json > /dev/null
+          python3 -m json.tool config/secrets.local.example.json > /dev/null
+
+      - name: Verify PowerShell 5.1 static constraints & UTF-8
+        run: |
+          python3 - <<'PY'
+          import re
+          files = [
+              "scripts/Sync-ServiceHub.ps1",
+              "Start-ServisAI.ps1",
+              "scripts/Save-ServiceProgress.ps1",
+          ]
+          for path in files:
+              with open(path, "r", encoding="utf-8") as f:
+                  text = f.read()
+              assert text.count("{") == text.count("}"), f"Unbalanced braces in {path}"
+              assert " -Parallel" not in text, f"PS7+ -Parallel in {path}"
+              assert not re.search(r"\s\?\?\s", text), f"PS7+ ?? in {path}"
+              assert "?. " not in text, f"PS7+ ?. in {path}"
+          print("PS 5.1 static checks OK")
+          PY
+
+      - name: Check whitespace and conflict markers
+        run: git diff --check
+
+      - name: Run E2E Sync, Channel & Security Test Suite
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s tests -p "test_*.py" -v

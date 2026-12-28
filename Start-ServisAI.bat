@@ -12,10 +12,48 @@ echo.
 set "USB_ROOT=%~dp0"
 if "%USB_ROOT:~-1%"=="\" set "USB_ROOT=%USB_ROOT:~0,-1%"
 
-:: 1. Odabir profila (Podrazumevano Primarni nalog, parametar -Fallback za rezervni nalog)
+:: 1. Odabir profila i ServiceHub kanala (-Fallback / -Channel staging)
 set "PROFILE_DIR=%USB_ROOT%\data\accounts\primary"
-if /i "%~1"=="-Fallback" set "PROFILE_DIR=%USB_ROOT%\data\accounts\fallback"
-if /i "%~1"=="--fallback" set "PROFILE_DIR=%USB_ROOT%\data\accounts\fallback"
+set "IS_STAGING=0"
+set "PS_ARGS="
+set "EXPECT_CHANNEL=0"
+
+for %%A in (%*) do (
+    if "!EXPECT_CHANNEL!"=="1" (
+        if /i "%%~A"=="staging" set "IS_STAGING=1"
+        set "PS_ARGS=!PS_ARGS! -Channel %%~A"
+        set "EXPECT_CHANNEL=0"
+    ) else (
+        if /i "%%~A"=="-Fallback" (
+            set "PROFILE_DIR=%USB_ROOT%\data\accounts\fallback"
+            set "PS_ARGS=!PS_ARGS! %%A"
+        ) else if /i "%%~A"=="--fallback" (
+            set "PROFILE_DIR=%USB_ROOT%\data\accounts\fallback"
+            set "PS_ARGS=!PS_ARGS! -Fallback"
+        ) else if /i "%%~A"=="-Channel" (
+            set "EXPECT_CHANNEL=1"
+        ) else if /i "%%~A"=="--channel" (
+            set "EXPECT_CHANNEL=1"
+        ) else if /i "%%~A"=="-Staging" (
+            set "IS_STAGING=1"
+            set "PS_ARGS=!PS_ARGS! -Channel staging"
+        ) else if /i "%%~A"=="--staging" (
+            set "IS_STAGING=1"
+            set "PS_ARGS=!PS_ARGS! -Channel staging"
+        ) else (
+            set "PS_ARGS=!PS_ARGS! %%A"
+        )
+    )
+)
+
+if "%IS_STAGING%"=="1" (
+    title Servis AI Asistent [STAGING / BETA] - Antigravity CLI Portable
+    echo ==================================================================
+    echo    [STAGING / BETA] AKTIVAN TESTNI KANAL SERVIS HUB-A
+    echo    Povezivanje ide iskljucivo na staging okruzenje ^(8889 / 8081^).
+    echo ==================================================================
+    echo.
+)
 
 if not exist "%PROFILE_DIR%\.gemini" (
     echo [!] Primarni profil nije pronadjen, koristim data folder...
@@ -53,7 +91,7 @@ if exist "%SystemDrive%\Users\%USERNAME%" (
 
 :: 4. Pokretanje PowerShell orkestratora (sa fallback-om na direktni agy.exe)
 if exist "%USB_ROOT%\Start-ServisAI.ps1" (
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%USB_ROOT%\Start-ServisAI.ps1" %*
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%USB_ROOT%\Start-ServisAI.ps1" !PS_ARGS!
 ) else (
     echo [!] Start-ServisAI.ps1 nije pronadjen, pokrecem direktni CLI...
     "%USB_ROOT%\bin\agy.exe" %*

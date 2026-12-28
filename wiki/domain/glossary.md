@@ -9,9 +9,9 @@ tags:
   - terminology
 ---
 
-# Rečnik Domena i Pojmovnik: Tehno-kutak AGY serviser
+# Rečnik Domena i Pojmovnik: AGY Serviser Portable
 
-Ovaj dokument sadrži definicije stručnih i tehničkih termina koji se koriste u sistemu **Tehno-kutak AGY serviser** i pratećim servisnim procedurama.
+Ovaj dokument sadrži definicije stručnih i tehničkih termina koji se koriste u sistemu **AGY Serviser Portable** i pratećim servisnim procedurama.
 
 ---
 

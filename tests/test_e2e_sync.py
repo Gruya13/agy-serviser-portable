@@ -2,7 +2,7 @@
 tests.test_e2e_sync
 ===================
 End-to-End integracioni testovi za dvosmernu sinhronizaciju (ADR-0003):
-- Klijent: Tehno-kutak AGY serviser (Sync-ServiceHub klijent)
+- Klijent: AGY Serviser Portable (Sync-ServiceHub klijent)
 - Server: Servis Hub REST API (/api/devices/{tag}/history, /api/devices/{tag}/agy-session)
 
 Pokriva:

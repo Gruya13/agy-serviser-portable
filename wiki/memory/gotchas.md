@@ -12,7 +12,7 @@ tags:
 
 # Evidencija Zamki, Bagova i Rešenja (Gotchas)
 
-Ovaj dokument sadrži evidenciju specifičnih tehničkih problema, nepredviđenih bagova i načina njihovog trajnog rešavanja u okviru projekta **Tehno-kutak AGY serviser**.
+Ovaj dokument sadrži evidenciju specifičnih tehničkih problema, nepredviđenih bagova i načina njihovog trajnog rešavanja u okviru projekta **AGY Serviser Portable**.
 
 ---
 

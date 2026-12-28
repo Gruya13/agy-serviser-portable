@@ -1,6 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
-title Antigravity CLI - Tehno-kutak Serviser
+title Antigravity CLI - AGY Serviser Portable
 cd /d "%~dp0"
 
 set "USB_ROOT=%~dp0"

@@ -1,5 +1,5 @@
 ---
-title: "Pregled Arhitekture Projekta: Tehno-kutak AGY serviser"
+title: "Pregled Arhitekture Projekta: AGY Serviser Portable"
 type: architecture
 created: 2026-10-09
 updated: 2026-10-09
@@ -10,14 +10,14 @@ tags:
   - portable-usb
 ---
 
-# Pregled Arhitekture Projekta: Tehno-kutak AGY serviser
+# Pregled Arhitekture Projekta: AGY Serviser Portable
 
-Ovaj dokument definiše sveobuhvatnu arhitekturu, podsisteme, bezbednosni model i tokove podataka projekta **Tehno-kutak AGY serviser** (Antigravity CLI Portable).
+Ovaj dokument definiše sveobuhvatnu arhitekturu, podsisteme, bezbednosni model i tokove podataka projekta **AGY Serviser Portable** (Antigravity CLI Portable).
 
 ---
 
 ## 🎯 1. Cilj i Svrha
-**Tehno-kutak AGY serviser** je prenosivi (portable) USB dijagnostički alat namenjen računarskim serviserima za brzu, tačnu i bezbednu hardversku i softversku analizu operativnih sistema **Windows 10 i Windows 11**.
+**AGY Serviser Portable** je prenosivi (portable) USB dijagnostički alat namenjen računarskim serviserima za brzu, tačnu i bezbednu hardversku i softversku analizu operativnih sistema **Windows 10 i Windows 11**.
 
 ### Ključni inženjerski postulati:
 1. **Nulta instalacija (Zero-Dependency):** Alat ne zahteva instalaciju pozadinskih okruženja (Python, Node.js) na klijentskoj mašini. Izvršno jezgro je samostalni Go binarni fajl `bin/agy.exe` sa nativnim PowerShell skriptama.

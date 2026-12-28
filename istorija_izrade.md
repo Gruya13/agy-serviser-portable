@@ -82,7 +82,7 @@ Ovaj dokument sadrži hronološki pregled svih implementacija, refaktorisanja i 
   - `servishub/handlers.py`: Dodate REST API rute `GET /api/devices/{tag}/history` (i pretraga po serijskom broju `GET /api/devices/by-serial/{serial}/history`) za Pre-flight očitavanje istorije, i `POST /api/devices/{tag}/agy-session` za Post-flight prijem završene dijagnostičke sesije.
   - `servishub/telemetry.py`: Prošireno upravljanje flotom računara (`FleetStore`) gde se servisirani uređaji automatski registruju i osvežavaju sa statusom `"Servisiran (AGY)"` ili `"Kvar (AGY)"` uz direktan uvid u nalaze na Web Dashboard-u.
   - `tests/test_agy_sync_api.py`: Integracioni testovi za kompletnu pokrivenost novih ruta, validaciju JSON tela i kumulativno dopunjavanje dnevnika.
-- **Implementacija na AGY Serviseru (`Tehno-kutak AGY serviser`):**
+- **Implementacija na AGY Serviseru (`AGY Serviser Portable`):**
   - `scripts/Sync-ServiceHub.ps1`: Glavni PowerShell klijentski modul sa:
     - UDP Auto-Discovery pretragom Servis Hub-a na portu 8888 (`Find-ServisHubUdp`) i automatskim prelaskom na statički URL (`Resolve-HubUrl`).
     - Pre-flight Pull mehanizmom (`-Pull`) za očitavanje i formatiran prikaz istorije u terminalu pre ulaska u asistenta.

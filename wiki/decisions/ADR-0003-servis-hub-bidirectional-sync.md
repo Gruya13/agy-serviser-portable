@@ -17,7 +17,7 @@ tags:
 # ADR-0003: Dvosmerna Sinhronizacija sa Servis Hub-om, UDP Auto-Discovery i Offline Red
 
 ## 1. Kontekst i Problem
-U radionici "Tehno-Kutak", više servisera koristi zasebne prenosive USB fleševe. Podaci zabeleženi na jednom USB-u ostajali su izolovani. Prilikom ponovnog prijema računara na servis, serviser nije imao uvid u prethodne intervencije kolega. Takođe, otkaz USB medijuma nosi rizik trajnog gubitka lokalnih evidencija.
+U servisnoj radionici, više servisera koristi zasebne prenosive USB fleševe. Podaci zabeleženi na jednom USB-u ostajali su izolovani. Prilikom ponovnog prijema računara na servis, serviser nije imao uvid u prethodne intervencije kolega. Takođe, otkaz USB medijuma nosi rizik trajnog gubitka lokalnih evidencija.
 
 ## 2. Razmatrane Opcije
 - **Opcija A: Deljeni mrežni disk (SMB share) sa centralnim fajlovima:** Zahteva stalnu mrežnu konekciju, sporo je na Wi-Fi mreži i puca na terenu van radionice.

@@ -1,9 +1,9 @@
-# Tehnička Dokumentacija Sistema - Tehno-kutak AGY Serviser
+# Tehnička Dokumentacija Sistema - AGY Serviser Portable
 
 **Verzija dokumentacije:** 3.1.0  
 **Status:** Produkcija / Prihvaćeno  
 **Datum revizije:** Oktobar 2026.  
-**Projekat:** Tehno-kutak AGY serviser (Antigravity CLI Portable)  
+**Projekat:** AGY Serviser Portable (Antigravity CLI Portable)  
 **Autor:** Tehnički tim & Servis AI Arhitekta  
 
 ---
@@ -69,7 +69,7 @@
 ## 1. Uvod i Sistemski Pregled
 
 ### 1.1 Svrha i Misija Projekta
-**Tehno-kutak AGY serviser** je specijalizovani prenosivi (portable) dijagnostički sistem na USB fleš medijumu, razvijen za računarske servisere i inženjere terenske podrške. Njegova primarna svrha je brza, nepogrešiva i visoko pouzdana hardverska i softverska dijagnostika personalnih računara pod operativnim sistemima **Windows 10 i Windows 11**.
+**AGY Serviser Portable** je specijalizovani prenosivi (portable) dijagnostički sistem na USB fleš medijumu, razvijen za računarske servisere i inženjere terenske podrške. Njegova primarna svrha je brza, nepogrešiva i visoko pouzdana hardverska i softverska dijagnostika personalnih računara pod operativnim sistemima **Windows 10 i Windows 11**.
 
 Sistem kombinuje snagu naprednih multimodalnih LLM modela (porodica **Gemini 2.5 Pro**) sa nativnim sistemskim PowerShell skriptama, eliminišući potrebu za instalacijom teških eksternih dijagnostičkih paketa na klijentskom računaru.
 
@@ -79,7 +79,7 @@ Tradicionalni rad u računarskom servisu suočava se sa tri velika izazova:
 2. **Bezbednosni rizik za nalog servisera:** Korišćenje veštačke inteligencije na potencijalno kompromitovanim računarima klijenata nosi rizik krađe akreditiva ukoliko bi se serviser prijavljivao u veb pregledač.
 3. **Izolovanost informacija:** Dijagnostički nalazi zabeleženi na jednom USB flešu ranije nisu bili dostupni drugim serviserima u istoj radionici kada isti računar stigne na reklamaciju.
 
-**Tehno-kutak AGY serviser** rešava ove probleme uvođenjem:
+**AGY Serviser Portable** rešava ove probleme uvođenjem:
 - **Root-Cause metodologije:** AI agent povezuje simptome (npr. BSOD rušenje sa SMART greškama i termalnim padovima).
 - **Zero-Trust autorizacije:** Autorizacija se odvija preko pametnog telefona bez otkrivanja lozinki klijentu.
 - **Centralne dvosmerne sinhronizacije (ADR-0003):** Integracija sa radioničkim **Servis Hub** serverom omogućava Pre-flight uvid u istoriju mašine i Post-flight centralno arhiviranje sesije.
@@ -939,7 +939,7 @@ Ukoliko serviser promeni lozinku na svom Google nalogu ili želi da prijavi drug
 
 ## 11. Zaključak i Arhitektonska Evaluacija
 
-Sistem **Tehno-kutak AGY serviser** predstavlja vrhunski primer primene savremenih AI tehnologija u praktičnom, terenskom inženjerstvu. Kroz skladan spoj:
+Sistem **AGY Serviser Portable** predstavlja vrhunski primer primene savremenih AI tehnologija u praktičnom, terenskom inženjerstvu. Kroz skladan spoj:
 - Nulte instalacije (Go binary + nativni PowerShell),
 - Zero-Trust bezbednosti i hardverske samoodbrane USB-a,
 - Inteligentnog praćenja uređaja po serijskom broju, i

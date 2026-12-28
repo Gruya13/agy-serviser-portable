@@ -9,9 +9,9 @@ tags:
   - wiki
 ---
 
-# Početni Indeks Znanja: Tehno-kutak AGY serviser
+# Početni Indeks Znanja: AGY Serviser Portable
 
-Dobrodošli u centralnu bazu znanja i dugoročnu Obsidian memoriju projekta **Tehno-kutak AGY serviser** (Antigravity CLI Portable).
+Dobrodošli u centralnu bazu znanja i dugoročnu Obsidian memoriju projekta **AGY Serviser Portable** (Antigravity CLI Portable).
 
 ---
 

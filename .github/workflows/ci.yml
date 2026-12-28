@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, staging, master, development ]
 
+permissions:
+  contents: read
+
 jobs:
   e2e-tests:
     name: E2E Protocol, Channel & PS 5.1 Verification
@@ -52,3 +55,207 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+  publish-release:
+    name: Build & Publish Portable Release
+    needs: [e2e-tests]
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Determine release metadata
+        id: meta
+        run: |
+          if [ "${GITHUB_REF}" = "refs/heads/staging" ]; then
+            CHANNEL="staging"
+            VERSION="3.2.0-staging"
+            TAG="staging-latest"
+          else
+            CHANNEL="production"
+            VERSION="3.2.0"
+            TAG="v${VERSION}-${GITHUB_SHA::7}"
+          fi
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "archive=agy-serviser-${CHANNEL}.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Build clean portable ZIP, manifest & SHA256SUMS
+        env:
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARCHIVE: ${{ steps.meta.outputs.archive }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import fnmatch
+          import hashlib
+          import json
+          import os
+          import zipfile
+          from datetime import datetime, timezone
+
+          channel = os.environ["CHANNEL"]
+          version = os.environ["VERSION"]
+          archive_name = os.environ["ARCHIVE"]
+          source_commit = os.environ["SOURCE_COMMIT"]
+          runner_temp = os.environ["RUNNER_TEMP"]
+
+          excluded_top_dirs = {
+              ".git",
+              ".github",
+              "tests",
+              "pending_sync",
+              "devices",
+              "data",
+              "logs",
+              "reports",
+              "temp",
+              "tmp",
+              ".pytest_cache",
+          }
+          excluded_dir_names = {"__pycache__", ".pytest_cache"}
+          excluded_rel_paths = {"config/secrets.local.json", "secrets.local.json"}
+          excluded_file_patterns = (
+              "*.secrets.json",
+              "*.pyc",
+              "*.pyo",
+              "*.pyd",
+              "*.token",
+              "*.session",
+              "*.pem",
+              "*.key",
+              "*.log",
+              "*.tmp",
+              "*.bak",
+              ".env",
+              ".env.*",
+              "Thumbs.db",
+              "ehthumbs.db",
+              "Desktop.ini",
+          )
+
+          def is_excluded(rel_posix: str) -> bool:
+              parts = rel_posix.split("/")
+              if parts[0] in excluded_top_dirs:
+                  return True
+              if any(p in excluded_dir_names for p in parts[:-1]):
+                  return True
+              if rel_posix in excluded_rel_paths or parts[-1] in excluded_rel_paths:
+                  return True
+              lower_name = parts[-1].lower()
+              for pat in excluded_file_patterns:
+                  if fnmatch.fnmatch(lower_name, pat.lower()):
+                      return True
+              return False
+
+          zip_path = os.path.join(runner_temp, archive_name)
+          entries = []
+          for root, dirs, files in os.walk("."):
+              rel_root = os.path.relpath(root, ".").replace(os.sep, "/")
+              if rel_root == ".":
+                  dirs[:] = sorted(d for d in dirs if d not in excluded_top_dirs and d not in excluded_dir_names)
+              else:
+                  dirs[:] = sorted(d for d in dirs if d not in excluded_dir_names)
+              for fn in sorted(files):
+                  rel_path = fn if rel_root == "." else f"{rel_root}/{fn}"
+                  if is_excluded(rel_path):
+                      continue
+                  entries.append(rel_path)
+
+          entries.sort()
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel_path in entries:
+                  zf.write(rel_path, arcname=rel_path)
+
+          # Bezbednosna verifikacija sadrzaja ZIP-a
+          forbidden_markers = (".git/", ".github/", "tests/", "pending_sync/", "devices/", "secrets.local.json", "__pycache__/")
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              names = zf.namelist()
+              assert len(names) > 0, "ZIP archive is empty!"
+              for name in names:
+                  lower = name.lower()
+                  for marker in forbidden_markers:
+                      assert marker not in lower, f"Forbidden path '{marker}' found in ZIP: {name}"
+                  assert not lower.endswith((".secrets.json", ".pyc", ".pem", ".key", ".token", ".session")), f"Forbidden file in ZIP: {name}"
+                  assert os.path.basename(lower) != ".env", f"Forbidden .env file in ZIP: {name}"
+
+          def sha256_file(path: str) -> str:
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(65536), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          zip_sha = sha256_file(zip_path)
+          zip_size = os.path.getsize(zip_path)
+          built_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          manifest = {
+              "repo": "Gruya13/agy-serviser-portable",
+              "channel": channel,
+              "version": version,
+              "source_commit": source_commit,
+              "archive": archive_name,
+              "sha256": zip_sha,
+              "size": zip_size,
+              "built_at": built_at,
+          }
+          manifest_path = os.path.join(runner_temp, "release-manifest.json")
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+
+          manifest_sha = sha256_file(manifest_path)
+          sums_path = os.path.join(runner_temp, "SHA256SUMS.txt")
+          with open(sums_path, "w", encoding="utf-8") as f:
+              f.write(f"{zip_sha}  {archive_name}\n")
+              f.write(f"{manifest_sha}  release-manifest.json\n")
+
+          print(f"Built {archive_name}: {len(entries)} files, {zip_size} bytes, sha256={zip_sha}")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          ARCHIVE: ${{ steps.meta.outputs.archive }}
+        run: |
+          ZIP_FILE="${RUNNER_TEMP}/${ARCHIVE}"
+          MANIFEST_FILE="${RUNNER_TEMP}/release-manifest.json"
+          SUMS_FILE="${RUNNER_TEMP}/SHA256SUMS.txt"
+          NOTES="Automatski build (${CHANNEL}) iz komita ${GITHUB_SHA} — verzija ${VERSION}."
+
+          if [ "${CHANNEL}" = "staging" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f "${TAG}" "${GITHUB_SHA}"
+            git push -f origin "${TAG}"
+
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" "${ZIP_FILE}" "${MANIFEST_FILE}" "${SUMS_FILE}" --clobber
+              gh release edit "${TAG}" --prerelease --title "AGY Serviser Staging Latest" --notes "${NOTES}"
+            else
+              gh release create "${TAG}" "${ZIP_FILE}" "${MANIFEST_FILE}" "${SUMS_FILE}" \
+                --prerelease --title "AGY Serviser Staging Latest" --notes "${NOTES}"
+            fi
+          else
+            gh release create "${TAG}" "${ZIP_FILE}" "${MANIFEST_FILE}" "${SUMS_FILE}" \
+              --target "${GITHUB_SHA}" --latest \
+              --title "AGY Serviser v${VERSION} (${SHORT_SHA})" --notes "${NOTES}"
+          fi

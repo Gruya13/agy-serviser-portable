@@ -163,4 +163,6 @@ Ovaj dokument sadrži hronološki pregled svih implementacija, refaktorisanja i 
   - `.github/workflows/ci.yml`: Proširen na `staging` granu, validaciju JSON konfiguracije, statičku proveru PS 5.1 ograničenja i `git show --check --format="" HEAD`.
 - **Verifier fail-closed dopune:**
   - `scripts/Sync-ServiceHub.ps1`: `Invoke-HubPull` na HTTP `409` (primarni i serial-fallback poziv) vraća `Blocked = $true` objekat umesto `$null`; `Test-ServisHubEnvironment` prati `$sawHttpResponse` i fail-closed blokira `staging` na `404/404` ili prazan `200` odgovor.
+- **Release Pipeline (`WIS-TASK-285`):**
+  - `.github/workflows/ci.yml`: Dodat `publish-release` job (`needs: [e2e-tests]`, `permissions: contents: write`) koji pakuje čist portable ZIP (`agy-serviser-<channel>.zip`, bez `.git/`, `.github/`, `tests/`, `pending_sync/`, `devices/`, `secrets.local.json`, `__pycache__/`, uz obaveznu proveru protiv tajni), generiše `release-manifest.json` i `SHA256SUMS.txt` i objavljuje `staging-latest` pre-release na `staging` grani odnosno immutable `v<version>-<short_sha>` release na `main` grani.
 

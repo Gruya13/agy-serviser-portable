@@ -1,6 +1,6 @@
 # AGY Serviser v2 — Plan rada i specifikacija (Roadmap)
 
-**Status:** Faza 0 završena (dokumentacija i ugovor)
+**Status:** Faza 1 i Faza 3.1 (GUI + Windows CI build) implementirane; čeka se ServiceHub v2 za Fazu 2
 **Datum:** 31.12.2026.
 **Povezana odluka:** [`wiki/decisions/ADR-0005-rust-harness-server-ai-proxy-and-zero-secret-usb.md`](../../wiki/decisions/ADR-0005-rust-harness-server-ai-proxy-and-zero-secret-usb.md)
 **Ugovor protokola:** [`docs/v2/PROTOCOL_V2.md`](./PROTOCOL_V2.md)
@@ -76,38 +76,38 @@ USB:\
 
 ---
 
-### Faza 1 — `AGY Serviser`: Rust Workspace, `serviser-core`, `serviser-cli` i `serviser-mock-hub`
-- [ ] **1.1 Inicijalizacija Cargo Workspace-a**
-  - Podesiti `Cargo.toml` sa članovima `serviser-core`, `serviser-cli`, `serviser-mock-hub` (ostaviti mesto za `serviser-gui`).
-  - Podesiti Windows cross-compile / release build profil (`x86_64-pc-windows-msvc` ili `gnu`, LTO, strip) za mali samostalni `.exe`.
-- [ ] **1.2 Konfiguracija, LAN Discovery i Fail-Closed provera**
+### Faza 1 — `AGY Serviser`: Rust Workspace, `serviser-core`, `serviser-cli` i `serviser-mock-hub` ✅ (završeno)
+- [x] **1.1 Inicijalizacija Cargo Workspace-a**
+  - Podesiti `Cargo.toml` sa članovima `serviser-core`, `serviser-cli`, `serviser-gui`, `serviser-mock-hub`.
+  - Podesiti Windows cross-compile / release build profil (`x86_64-pc-windows-msvc` u GitHub Actions `windows-latest`, LTO, strip) za mali samostalni `.exe`.
+- [x] **1.2 Konfiguracija, LAN Discovery i Fail-Closed provera**
   - Implementirati učitavanje javnog `config.toml` sa podrškom za kanale `production` (`:8888`) i `staging` (`:8889`), plus CLI flag `--channel`.
   - Implementirati UDP auto-discovery sa fallback-om na statički LAN URL.
   - Implementirati `GET /api/v2/health` fail-closed proveru zaglavlja `X-Environment` (blokirati rad na `409 Conflict` / `401` / `403` ili pri neslaganju okruženja).
-- [ ] **1.3 Hardverski fingerprint (`TK-002` usklađen)**
+- [x] **1.3 Hardverski fingerprint (`TK-002` usklađen)**
   - Očitavanje svih 8 `TK-002` komponenti: proizvođač, model, `serial_number` (uz `is_generic_serial` i zabranu prepisivanja validnog SN placeholderom), `smbios_uuid` (sa odbacivanjem generičkih UUID-ova), `baseboard_serial`, `baseboard_product`, `bios_version`, `cpu`, `ram_gb`, `gpu`, `battery`, verzija OS-a, lista diskova **bez serijskog broja diska** i fizičke `mac_addresses` (uz `shared_mac` zaštitu na serveru).
   - Označiti generičke serijske brojeve (npr. `To be filled by O.E.M.`, `Default string`, `None`, prazno) zastavicom `is_generic_serial: true` kako bi ServiceHub Pairing UI istakao potrebu za ručnim povezivanjem.
-- [ ] **1.4 Pairing klijent i upravljanje sesijom u RAM-u**
+- [x] **1.4 Pairing klijent i upravljanje sesijom u RAM-u**
   - `POST /api/v2/pairing/init` -> prikaz kratkog koda (npr. `TK-4829`) dok se ne odobri.
   - Polling `GET /api/v2/pairing/{poll_id}/status` uz rukovanje stanjima `pending`, `approved` (kanonski `device_id` formata `dev_<12 hex>` i `work_order_id` `WO-...`), `rejected`, `expired`.
   - `session_token` čuvati **isključivo u RAM-u** (nikada na disk ili USB); obezbediti zeroize pri zatvaranju.
   - Implementirati `POST /api/v2/sessions/{session_id}/switch-technician` tok za primopredaju sesije drugom serviseru.
-- [ ] **1.5 WebSocket klijent (`ws_client`)**
+- [x] **1.5 WebSocket klijent (`ws_client`)**
   - Autentifikacija sa `Authorization: Bearer <session_token>`.
   - Praćenje sekvencijalnih brojeva (`seq`), automatski `reconnect` sa `resume_from_seq` i `heartbeat`.
   - Idempotentna mapa izvršenih `tool_call_id` vrednosti (sprečava dvostruko izvršavanje alata pri prekidu mreže).
   - Rukovanje svim porukama definisanim u `PROTOCOL_V2.md` (`queue_status`, `slot_failover`, `assistant_delta`, `tool_call`, `tool_approval_request`, `checkpoint_saved`, `technician_switched`, `error`).
-- [ ] **1.6 Hibridni Tool Executor i bezbednosni filter**
+- [x] **1.6 Hibridni Tool Executor i bezbednosni filter**
   - Ugraditi postojeće read-only PowerShell skripte iz `scripts/` preko `include_str!` za Fazu 1: `Get-DeviceInfo.ps1`, `Get-DiskHealth.ps1`, `Get-EventLogTriage.ps1`, `Get-MinidumpReport.ps1`, `Test-SystemIntegrity.ps1`, `Find-SuspiciousAutoruns.ps1`.
   - Podržati oba režima izvršavanja: `sync` (brzi alati) i `async_job` (dugotrajni alati kao `sfc`/`dism` sa strimovanjem `tool_progress` i otkazivanjem na `cancel_turn`).
   - Implementirati `run_command` sa determinističkim **hard-block filterom** za destruktivne komande (npr. `format`, `diskpart clean`, `reg delete`, `Remove-Item -Recurse` na kritičnim putanjama, `bcdedit /delete`, `cipher /w`) i obaveznim korisničkim odobrenjem pre svakog izvršavanja.
   - Implementirati **offline-export mod** (samo lokalno pokretanje ugrađenih read-only dijagnostika i eksplicitno čuvanje Markdown izveštaja kad LAN nije dostupan).
-- [ ] **1.7 `serviser-cli` (`ratatui` TUI)**
+- [x] **1.7 `serviser-cli` (`ratatui` TUI)**
   - Fiksna statusna traka: uređaj, aktivan serviser, kanal (`PROD`/`STAGING`), status veze, pozicija u redu čekanja / failover info.
   - Čist chat prozor sa streaming odgovorima bez skakanja bafera.
   - Jasni modalni prozor za Pairing kod i modal za odobravanje/odbijanje `run_command` komandi.
   - Komande za promenu servisera (`Switch Technician`), pregled statusa aktivnog async posla i bezbedan izlaz.
-- [ ] **1.8 `serviser-mock-hub` i E2E testovi u repozitorijumu**
+- [x] **1.8 `serviser-mock-hub` i E2E testovi u repozitorijumu**
   - Implementirati mock HTTP + WS v2 server koji simulira: pairing odobravanje, `queue_status` (red čekanja), `slot_failover`, `sync` i `async_job` tool pozive, `tool_approval_request`, `switch-technician` i namerne prekide WS veze za testiranje `reconnect` logike.
   - Napisati unit i integracione testove za `safety.rs` (hard-block), `protocol.rs` (serijalizacija), `ws_client.rs` (reconnect + idempotentnost) i offline mod.
 
@@ -139,10 +139,11 @@ USB:\
 ---
 
 ### Faza 3 — `serviser-gui`, nativizacija alata i gašenje v1
-- [ ] **3.1 `crates/serviser-gui` (`egui` / `eframe`)**
-  - Isti `serviser-core` backend kao u `serviser-cli`.
-  - Prikaz hardverskog profila uređaja, Pairing ekran, chat panel sa streaming-om, strukturisane tabele za SMART / EventLog / Autoruns rezultate, modal za odobravanje `run_command`, traka za aktivnog servisera / `Switch Technician` / red čekanja.
-  - Verifikovati rad sa software rendererom na Windows 10/11 mašini bez GPU drajvera.
+- [x] **3.1 `crates/serviser-gui` (`egui` / `eframe`)** *(kod i Windows CI build gotovi; čeka se test na Windows mašini bez GPU drajvera)*
+  - Isti `serviser-core` backend kao u `serviser-cli` (bez `persistence` feature-a — Zero-Write USB).
+  - Prikaz hardverskog profila uređaja (svih 8 `TK-002` komponenti), Pairing ekran, chat panel sa streaming-om, strukturisane tabele za izvršene alate i `checkpoint_saved`/`faults` zapise, modal za odobravanje `run_command`, traka za aktivnog servisera / `Switch Technician` / red čekanja i Offline mod sa eksplicitnim exportom.
+  - Dodat GitHub Actions Windows release build (`serviser-cli.exe`, `serviser-gui.exe`, `config/v2.example.toml`).
+  - [ ] Verifikovati rad sa software rendererom na Windows 10/11 mašini bez GPU drajvera.
 - [ ] **3.2 Postepena nativizacija dijagnostičkih alata u Rust**
   - Prioritetno zameniti `device_info` i `disk_health` nativnim Rust WMI/Win32/IOCTL pozivima radi brzine i nezavisnosti od PowerShell politike.
   - Zatim postepeno migrirati `event_log_triage`, `autoruns_scan` i analizu minidump metapodataka.

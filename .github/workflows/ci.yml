@@ -56,6 +56,65 @@ jobs:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s tests -p "test_*.py" -v
 
+  rust-v2-tests:
+    name: Rust v2 Workspace Tests & Build (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev pkg-config
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build Rust workspace binaries
+        run: cargo build --workspace
+
+  rust-v2-windows-build:
+    name: Rust v2 Windows Release Build (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run serviser-core unit tests on Windows
+        run: cargo test -p serviser-core --lib
+
+      - name: Build Windows release binaries (CLI & GUI)
+        run: cargo build --release -p serviser-cli -p serviser-gui
+
+      - name: Stage Zero-Secret Windows artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist-v2-windows -Force | Out-Null
+          Copy-Item target/release/serviser-cli.exe dist-v2-windows/
+          Copy-Item target/release/serviser-gui.exe dist-v2-windows/
+          Copy-Item config/v2.example.toml dist-v2-windows/
+          Get-ChildItem dist-v2-windows | Select-Object Name, Length
+
+      - name: Upload Windows binaries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-serviser-v2-windows
+          path: dist-v2-windows/
+          if-no-files-found: error
+
   publish-release:
     name: Build & Publish Portable Release
     needs: [e2e-tests]
@@ -124,6 +183,7 @@ jobs:
               "reports",
               "temp",
               "tmp",
+              "target",
               ".pytest_cache",
           }
           excluded_dir_names = {"__pycache__", ".pytest_cache"}

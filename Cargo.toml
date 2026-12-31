@@ -3,8 +3,8 @@ resolver = "2"
 members = [
     "crates/serviser-core",
     "crates/serviser-cli",
+    "crates/serviser-gui",
     "crates/serviser-mock-hub",
-    # Faza 3: "crates/serviser-gui",
 ]
 
 [workspace.package]

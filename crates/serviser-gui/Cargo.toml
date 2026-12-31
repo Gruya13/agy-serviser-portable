@@ -1,0 +1,16 @@
+[package]
+name = "serviser-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+# Zero-write USB (SEC-02): bez `persistence` feature-a da eframe ne piše na disk/USB.
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = "0.31"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serviser-core = { path = "../serviser-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

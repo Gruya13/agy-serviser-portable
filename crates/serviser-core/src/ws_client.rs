@@ -437,7 +437,7 @@ async fn send_json_ws<S>(sink: &mut S, msg: &ClientWsMessage) -> std::result::Re
 where
     S: futures_util::Sink<Message> + Unpin,
 {
-    let text = serde_json::to_string(msg).map_err(|_| ())?;
+    let text = msg.to_dual_json_string().map_err(|_| ())?;
     sink.send(Message::Text(text.into())).await.map_err(|_| ())
 }
 

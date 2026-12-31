@@ -251,6 +251,24 @@ pub enum ClientWsMessage {
     },
 }
 
+impl ClientWsMessage {
+    /// Serijalizuje poruku u dualni oblik (i nested `payload` i flat polja na korenu)
+    /// radi kompatibilnosti sa `PROTOCOL_V2` i živim `ServiceHub` serverom.
+    pub fn to_dual_json_string(&self) -> Result<String, serde_json::Error> {
+        let mut val = serde_json::to_value(self)?;
+        if let Value::Object(ref mut map) = val {
+            if let Some(Value::Object(payload)) = map.get("payload").cloned() {
+                for (k, v) in payload {
+                    if k != "type" && k != "payload" {
+                        map.entry(k).or_insert(v);
+                    }
+                }
+            }
+        }
+        serde_json::to_string(&val)
+    }
+}
+
 /// Zajednički okvir za poruke Server -> Klijent sa monotonim `seq`.
 ///
 /// Podržava i **nested** (`{type, seq, timestamp, payload: {...}}`) i **flat**
@@ -543,6 +561,31 @@ mod tests {
                 }
                 (other, _) => panic!("Unexpected flat event: {other}"),
             }
+        }
+    }
+
+    #[test]
+    fn client_dual_json_contains_both_flat_and_nested_fields() {
+        let msg = ClientWsMessage::UserMessage {
+            client_msg_id: "cm_123".to_string(),
+            text: "Proveri disk".to_string(),
+        };
+        let raw = msg.to_dual_json_string().unwrap();
+        let val: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(val["type"], "user_message");
+        assert_eq!(val["client_msg_id"], "cm_123");
+        assert_eq!(val["text"], "Proveri disk");
+        assert_eq!(val["payload"]["client_msg_id"], "cm_123");
+        assert_eq!(val["payload"]["text"], "Proveri disk");
+
+        // I dalje se čisto deserijalizuje nazad u ClientWsMessage
+        let roundtrip: ClientWsMessage = serde_json::from_str(&raw).unwrap();
+        match roundtrip {
+            ClientWsMessage::UserMessage { client_msg_id, text } => {
+                assert_eq!(client_msg_id, "cm_123");
+                assert_eq!(text, "Proveri disk");
+            }
+            other => panic!("Unexpected variant: {other:?}"),
         }
     }
 }

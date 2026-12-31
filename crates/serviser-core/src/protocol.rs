@@ -252,6 +252,9 @@ pub enum ClientWsMessage {
 }
 
 /// Zajednički okvir za poruke Server -> Klijent sa monotonim `seq`.
+///
+/// Podržava i **nested** (`{type, seq, timestamp, payload: {...}}`) i **flat**
+/// (`{type, seq, timestamp, ...polja}`) JSON poruke koje šalje `ServiceHub`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerWsEnvelope {
     #[serde(rename = "type")]
@@ -262,13 +265,20 @@ pub struct ServerWsEnvelope {
     pub timestamp: Option<DateTime<Utc>>,
     #[serde(default)]
     pub payload: Value,
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl ServerWsEnvelope {
     pub fn decode_event(&self) -> Result<ServerWsEvent, serde_json::Error> {
+        let body = if self.payload.is_object() {
+            self.payload.clone()
+        } else {
+            Value::Object(self.extra.clone())
+        };
         let mut obj = serde_json::Map::new();
         obj.insert("type".to_string(), Value::String(self.event_type.clone()));
-        obj.insert("payload".to_string(), self.payload.clone());
+        obj.insert("payload".to_string(), body);
         serde_json::from_value(Value::Object(obj))
     }
 
@@ -285,6 +295,7 @@ impl ServerWsEnvelope {
             seq,
             timestamp: Some(Utc::now()),
             payload,
+            extra: serde_json::Map::new(),
         })
     }
 }
@@ -294,11 +305,15 @@ impl ServerWsEnvelope {
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 pub enum ServerWsEvent {
     SessionReady {
+        #[serde(default)]
         session_id: String,
+        #[serde(default)]
         device_id: String,
         #[serde(default)]
         work_order_id: Option<String>,
+        #[serde(default)]
         device_display_name: String,
+        #[serde(default)]
         technician_display_name: String,
         #[serde(default)]
         replayed_events: u64,
@@ -306,32 +321,47 @@ pub enum ServerWsEvent {
         active_turn_id: Option<String>,
     },
     QueueStatus {
+        #[serde(default)]
         turn_id: String,
+        #[serde(default)]
         state: String,
+        #[serde(default)]
         position: u32,
         #[serde(default)]
         estimated_wait_sec: Option<u32>,
     },
     TurnStarted {
+        #[serde(default)]
         turn_id: String,
     },
     SlotFailover {
+        #[serde(default)]
         turn_id: String,
+        #[serde(default)]
         reason: String,
+        #[serde(default)]
         message: String,
     },
     AssistantDelta {
+        #[serde(default)]
         turn_id: String,
+        #[serde(default, alias = "delta", alias = "content")]
         text: String,
     },
     AssistantDone {
+        #[serde(default)]
         turn_id: String,
+        #[serde(default)]
         message_id: String,
+        #[serde(default, alias = "content")]
+        text: Option<String>,
     },
     ToolCall {
+        #[serde(default)]
         turn_id: String,
         tool_call_id: String,
         tool_name: String,
+        #[serde(default = "default_sync_mode")]
         execution_mode: ExecutionMode,
         #[serde(default = "default_tool_timeout_sec")]
         timeout_sec: u64,
@@ -339,12 +369,16 @@ pub enum ServerWsEvent {
         arguments: Value,
     },
     ToolApprovalRequest {
+        #[serde(default)]
         turn_id: String,
         tool_call_id: String,
         approval_id: String,
+        #[serde(default)]
         shell: String,
         command: String,
+        #[serde(default)]
         risk_level: String,
+        #[serde(default)]
         explanation: String,
         #[serde(default = "default_sync_mode")]
         execution_mode: ExecutionMode,
@@ -358,10 +392,13 @@ pub enum ServerWsEvent {
         work_order_id: Option<String>,
         #[serde(default)]
         source: Option<String>,
+        #[serde(default)]
         device_status: String,
+        #[serde(default)]
         summary: String,
     },
     TechnicianSwitched {
+        #[serde(default)]
         previous_technician: String,
         technician_display_name: String,
         #[serde(default)]
@@ -372,7 +409,9 @@ pub enum ServerWsEvent {
         server_time: Option<DateTime<Utc>>,
     },
     Error {
+        #[serde(default)]
         code: String,
+        #[serde(default)]
         message: String,
         #[serde(default)]
         retryable: bool,
@@ -463,5 +502,47 @@ mod tests {
         assert_eq!(json["type"], "resume");
         assert_eq!(json["payload"]["last_seq"], 41);
         assert_eq!(json["payload"]["in_flight_tool_call_ids"][0], "tc_1");
+    }
+
+    #[test]
+    fn decodes_flat_servicehub_ws_events() {
+        let samples = [
+            r#"{"type":"session_ready","seq":1,"session_id":"ses_1","device_id":"dev_8e904014cf13","work_order_id":"WO-20261231-BA66C0","technician_display_name":"Marko"}"#,
+            r#"{"type":"queue_status","seq":2,"turn_id":"trn_1","state":"queued","position":1}"#,
+            r#"{"type":"turn_started","seq":3,"turn_id":"trn_1"}"#,
+            r#"{"type":"assistant_delta","seq":4,"turn_id":"trn_1","delta":"Pozdrav!"}"#,
+            r#"{"type":"assistant_done","seq":5,"turn_id":"trn_1","message_id":"msg_1","text":"Pozdrav!"}"#,
+            r#"{"type":"tool_call","seq":6,"tool_call_id":"tc_1","tool_name":"disk_health"}"#,
+            r#"{"type":"checkpoint_saved","seq":7,"device_status":"KVAR_POTVRDJEN","summary":"Loš SMART"}"#,
+        ];
+
+        for raw in samples {
+            let env: ServerWsEnvelope = serde_json::from_str(raw).expect("parse flat envelope");
+            let ev = env.decode_event().expect("decode flat event");
+            match (&env.event_type[..], ev) {
+                ("session_ready", ServerWsEvent::SessionReady { device_id, .. }) => {
+                    assert_eq!(device_id, "dev_8e904014cf13");
+                }
+                ("queue_status", ServerWsEvent::QueueStatus { position, .. }) => {
+                    assert_eq!(position, 1);
+                }
+                ("turn_started", ServerWsEvent::TurnStarted { turn_id }) => {
+                    assert_eq!(turn_id, "trn_1");
+                }
+                ("assistant_delta", ServerWsEvent::AssistantDelta { text, .. }) => {
+                    assert_eq!(text, "Pozdrav!");
+                }
+                ("assistant_done", ServerWsEvent::AssistantDone { text, .. }) => {
+                    assert_eq!(text.as_deref(), Some("Pozdrav!"));
+                }
+                ("tool_call", ServerWsEvent::ToolCall { tool_name, .. }) => {
+                    assert_eq!(tool_name, "disk_health");
+                }
+                ("checkpoint_saved", ServerWsEvent::CheckpointSaved { device_status, .. }) => {
+                    assert_eq!(device_status, "KVAR_POTVRDJEN");
+                }
+                (other, _) => panic!("Unexpected flat event: {other}"),
+            }
+        }
     }
 }

@@ -728,6 +728,7 @@ async fn run_ws_session(socket: WebSocket, state: Arc<MockHubState>, session_id:
                             ServerWsEvent::AssistantDone {
                                 turn_id,
                                 message_id: "msg_replay_1".to_string(),
+                                text: None,
                             },
                         );
                         should_drop = true;
@@ -812,6 +813,7 @@ async fn run_ws_session(socket: WebSocket, state: Arc<MockHubState>, session_id:
                         ServerWsEvent::AssistantDone {
                             turn_id,
                             message_id: format!("msg_{}", sess.seq),
+                            text: None,
                         },
                     );
                 }

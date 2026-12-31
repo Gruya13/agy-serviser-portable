@@ -292,14 +292,25 @@ impl GuiState {
                 replayed_events,
                 ..
             } => {
-                self.device_id = device_id.clone();
-                self.work_order_id = work_order_id;
-                self.technician = technician_display_name;
+                if !device_id.is_empty() {
+                    self.device_id = device_id.clone();
+                }
+                if !work_order_id.is_empty() {
+                    self.work_order_id = work_order_id;
+                }
+                if !technician_display_name.is_empty() {
+                    self.technician = technician_display_name;
+                }
                 self.conn_status = "Spreman".to_string();
                 if replayed_events > 0 {
+                    let target = if device_id.is_empty() {
+                        &self.device_id
+                    } else {
+                        &device_id
+                    };
                     self.push_message(
                         "SISTEM",
-                        format!("Sinhronizovano {replayed_events} propuštenih događaja za {device_id}."),
+                        format!("Sinhronizovano {replayed_events} propuštenih događaja za {target}."),
                     );
                 }
             }
@@ -324,10 +335,12 @@ impl GuiState {
             SessionUiEvent::AssistantDelta { text, .. } => {
                 self.streaming_buffer.push_str(&text);
             }
-            SessionUiEvent::AssistantDone { .. } => {
+            SessionUiEvent::AssistantDone { fallback_text, .. } => {
                 if !self.streaming_buffer.is_empty() {
                     let msg = std::mem::take(&mut self.streaming_buffer);
                     self.push_message("AI", msg);
+                } else if let Some(txt) = fallback_text.filter(|t| !t.is_empty()) {
+                    self.push_message("AI", txt);
                 }
                 self.active_turn_id = None;
                 self.queue_info = "Slobodan".to_string();
@@ -567,6 +580,7 @@ mod tests {
         st.apply_ws_event(SessionUiEvent::AssistantDone {
             turn_id: "t1".to_string(),
             message_id: "m1".to_string(),
+            fallback_text: Some("Ignorisano jer već postoje delte".to_string()),
         });
         assert!(st.streaming_buffer.is_empty());
         assert_eq!(st.messages.last().unwrap().text, "Zdravo svete.");

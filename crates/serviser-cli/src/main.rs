@@ -148,8 +148,12 @@ impl AppState {
                 replayed_events,
                 ..
             } => {
-                self.technician = technician_display_name;
-                self.work_order_id = work_order_id;
+                if !technician_display_name.is_empty() {
+                    self.technician = technician_display_name;
+                }
+                if !work_order_id.is_empty() {
+                    self.work_order_id = work_order_id;
+                }
                 self.conn_status = "Spreman".to_string();
                 if replayed_events > 0 {
                     self.messages.push((
@@ -179,10 +183,12 @@ impl AppState {
             SessionUiEvent::AssistantDelta { text, .. } => {
                 self.streaming_buffer.push_str(&text);
             }
-            SessionUiEvent::AssistantDone { .. } => {
+            SessionUiEvent::AssistantDone { fallback_text, .. } => {
                 if !self.streaming_buffer.is_empty() {
                     let msg = std::mem::take(&mut self.streaming_buffer);
                     self.messages.push(("AI".to_string(), msg));
+                } else if let Some(txt) = fallback_text.filter(|t| !t.is_empty()) {
+                    self.messages.push(("AI".to_string(), txt));
                 }
                 self.active_turn_id = None;
                 self.queue_info = "Slobodan".to_string();
@@ -389,7 +395,13 @@ async fn run_plain_loop(
                     SessionUiEvent::AssistantDelta { text, .. } => {
                         print!("{text}");
                     }
-                    SessionUiEvent::AssistantDone { .. } => {
+                    SessionUiEvent::AssistantDone { fallback_text, .. } => {
+                        if let Some(txt) = fallback_text {
+                            if !txt.is_empty() {
+                                println!("\n{txt}");
+                                continue;
+                            }
+                        }
                         println!();
                     }
                     SessionUiEvent::ApprovalRequired { approval_id, command, explanation, .. } => {

@@ -79,6 +79,7 @@ pub enum SessionUiEvent {
     AssistantDone {
         turn_id: String,
         message_id: String,
+        fallback_text: Option<String>,
     },
     ToolStarted {
         tool_call_id: String,
@@ -365,15 +366,17 @@ pub async fn run_ws_session(
                                             .await;
                                         }
                                         Err(e) => {
+                                            let preview: String = text.chars().take(220).collect();
                                             tracing::warn!(
                                                 event_type = %env.event_type,
                                                 error = %e,
+                                                raw = %preview,
                                                 "Nepoznat ili nepotpun ServerWsEvent format"
                                             );
                                             let _ = ui_tx.send(SessionUiEvent::ServerError {
                                                 code: "WS_PARSE_WARN".to_string(),
                                                 message: format!(
-                                                    "Događaj '{}' nije uspešno parsiran: {e}",
+                                                    "Događaj '{}' nije uspešno parsiran: {e} | {preview}",
                                                     env.event_type
                                                 ),
                                                 retryable: true,
@@ -382,10 +385,11 @@ pub async fn run_ws_session(
                                     }
                                 }
                                 Err(e) => {
-                                    tracing::warn!(error = %e, raw = %text, "Neispravan WS envelope JSON");
+                                    let preview: String = text.chars().take(220).collect();
+                                    tracing::warn!(error = %e, raw = %preview, "Neispravan WS envelope JSON");
                                     let _ = ui_tx.send(SessionUiEvent::ServerError {
                                         code: "WS_PARSE_WARN".to_string(),
-                                        message: format!("Neispravan WS JSON okvir: {e}"),
+                                        message: format!("Neispravan WS JSON okvir: {e} | {preview}"),
                                         retryable: true,
                                     });
                                 }
@@ -498,10 +502,12 @@ async fn handle_server_event(
         ServerWsEvent::AssistantDone {
             turn_id,
             message_id,
+            text,
         } => {
             let _ = ui_tx.send(SessionUiEvent::AssistantDone {
                 turn_id,
                 message_id,
+                fallback_text: text,
             });
         }
         ServerWsEvent::ToolCall {

@@ -175,6 +175,8 @@ jobs:
           excluded_top_dirs = {
               ".git",
               ".github",
+              ".tehnokutak",
+              "crates",
               "tests",
               "pending_sync",
               "devices",
@@ -187,7 +189,12 @@ jobs:
               ".pytest_cache",
           }
           excluded_dir_names = {"__pycache__", ".pytest_cache"}
-          excluded_rel_paths = {"config/secrets.local.json", "secrets.local.json"}
+          excluded_rel_paths = {
+              "config/secrets.local.json",
+              "secrets.local.json",
+              "Cargo.toml",
+              "Cargo.lock",
+          }
           excluded_file_patterns = (
               "*.secrets.json",
               "*.pyc",

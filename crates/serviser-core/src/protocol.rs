@@ -289,11 +289,22 @@ pub struct ServerWsEnvelope {
 
 impl ServerWsEnvelope {
     pub fn decode_event(&self) -> Result<ServerWsEvent, serde_json::Error> {
-        let body = if self.payload.is_object() {
+        let mut body = if self.payload.is_object() {
             self.payload.clone()
         } else {
             Value::Object(self.extra.clone())
         };
+        // Deduplikacija aliasa (`text` / `delta` / `content`) kad server šalje više njih odjednom.
+        if let Value::Object(ref mut map) = body {
+            let has_text = map.get("text").is_some_and(|v| !v.is_null());
+            let has_delta = map.get("delta").is_some_and(|v| !v.is_null());
+            if has_text {
+                map.remove("delta");
+                map.remove("content");
+            } else if has_delta {
+                map.remove("content");
+            }
+        }
         let mut obj = serde_json::Map::new();
         obj.insert("type".to_string(), Value::String(self.event_type.clone()));
         obj.insert("payload".to_string(), body);
@@ -586,6 +597,28 @@ mod tests {
                 assert_eq!(text, "Proveri disk");
             }
             other => panic!("Unexpected variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn decodes_assistant_delta_with_both_text_and_delta_fields() {
+        let raw = r#"{"turn_id":"turn_9576051565","delta":"Veza je aktivna","text":"Veza je aktivna","type":"assistant_delta","seq":6}"#;
+        let env: ServerWsEnvelope = serde_json::from_str(raw).expect("parse envelope");
+        match env.decode_event().expect("decode without duplicate field error") {
+            ServerWsEvent::AssistantDelta { turn_id, text } => {
+                assert_eq!(turn_id, "turn_9576051565");
+                assert_eq!(text, "Veza je aktivna");
+            }
+            other => panic!("Unexpected event: {other:?}"),
+        }
+
+        let done_raw = r#"{"turn_id":"turn_9576051565","message_id":"msg_1","content":"Kraj","text":"Kraj","type":"assistant_done","seq":12}"#;
+        let done_env: ServerWsEnvelope = serde_json::from_str(done_raw).expect("parse done envelope");
+        match done_env.decode_event().expect("decode done without duplicate field error") {
+            ServerWsEvent::AssistantDone { text, .. } => {
+                assert_eq!(text.as_deref(), Some("Kraj"));
+            }
+            other => panic!("Unexpected event: {other:?}"),
         }
     }
 }

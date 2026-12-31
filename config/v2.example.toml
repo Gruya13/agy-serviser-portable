@@ -1,0 +1,18 @@
+# AGY Serviser v2 — Javna konfiguracija za Read-Only USB medijum (Zero-Secret)
+# UPOZORENJE: Ovde se NIKADA ne upisuju tokeni, API ključevi, lozinke ni tajne.
+# Klijent pri učitavanju odbija fajl ako sadrži polja sa tajnama.
+
+channel = "production"
+auto_discovery = true
+
+# Opciona lista poznatih deljenih radioničkih USB/LAN MAC adresa (TK-002 shared_mac zaštita)
+# Primer: ["AA:BB:CC:DD:EE:01"]
+shared_macs = []
+
+[channels.production]
+discovery_port = 8888
+static_url = "http://192.168.170.254:8080"
+
+[channels.staging]
+discovery_port = 8889
+static_url = "http://192.168.170.254:8081"

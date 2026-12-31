@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/serviser-core",
+    "crates/serviser-cli",
+    "crates/serviser-mock-hub",
+    # Faza 3: "crates/serviser-gui",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = "s"

@@ -45,3 +45,6 @@ $RECYCLE.BIN/
 reports/
 *.dmp
 *.evtx
+
+# Rust build artefakti (v2 workspace)
+target/

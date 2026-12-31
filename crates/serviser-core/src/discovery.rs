@@ -7,7 +7,7 @@ use tokio::time::timeout;
 
 use crate::config::{Channel, ChannelConfig};
 
-const DISCOVERY_QUERY: &[u8] = b"SERVIS_HUB_DISCOVER";
+const DISCOVERY_QUERY: &[u8] = b"SERVIS_HUB_DISCOVER SERVIS_DISCOVER GWADT_DISCOVER";
 
 /// Filtrira UDP odgovor tako da kanal `staging` prihvata isključivo `staging`,
 /// a `production` odbija `staging` ponude (1:1 sa v1 bezbednosnim pravilom).
@@ -62,13 +62,23 @@ pub fn filter_udp_offer(resp_text: &str, sender_ip: IpAddr, expected_channel: Ch
     }
 }
 
-/// Pokušava LAN UDP broadcast discovery na portu izabranog kanala.
-pub async fn discover_hub_udp(channel: Channel, port: u16, wait: Duration) -> Option<String> {
+/// Pokušava LAN UDP broadcast discovery na portu izabranog kanala (i opcioni unicast ka static hostu
+/// radi podrške za rutirane radioničke VLAN mreže).
+pub async fn discover_hub_udp(
+    channel: Channel,
+    port: u16,
+    wait: Duration,
+    unicast_hint: Option<IpAddr>,
+) -> Option<String> {
     let socket = UdpSocket::bind("0.0.0.0:0").await.ok()?;
     socket.set_broadcast(true).ok()?;
 
-    let target = SocketAddr::from(([255, 255, 255, 255], port));
-    let _ = socket.send_to(DISCOVERY_QUERY, target).await;
+    let broadcast = SocketAddr::from(([255, 255, 255, 255], port));
+    let _ = socket.send_to(DISCOVERY_QUERY, broadcast).await;
+
+    if let Some(ip) = unicast_hint {
+        let _ = socket.send_to(DISCOVERY_QUERY, SocketAddr::new(ip, port)).await;
+    }
 
     let mut buf = [0u8; 2048];
     let deadline = tokio::time::Instant::now() + wait;
@@ -104,14 +114,30 @@ pub async fn resolve_hub_url(
     }
 
     if auto_discovery {
-        if let Some(discovered) =
-            discover_hub_udp(channel, channel_cfg.discovery_port, Duration::from_millis(1200)).await
+        let unicast_hint = extract_ip_from_url(&channel_cfg.static_url);
+        if let Some(discovered) = discover_hub_udp(
+            channel,
+            channel_cfg.discovery_port,
+            Duration::from_millis(1200),
+            unicast_hint,
+        )
+        .await
         {
             return (discovered, "udp_discovery");
         }
     }
 
     (channel_cfg.static_url.trim_end_matches('/').to_string(), "static_fallback")
+}
+
+fn extract_ip_from_url(url: &str) -> Option<IpAddr> {
+    let without_scheme = url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))?;
+    let host_port = without_scheme.split('/').next()?;
+    let host = host_port.split(':').next()?;
+    host.parse::<IpAddr>().ok()
 }
 
 #[cfg(test)]
@@ -134,6 +160,22 @@ mod tests {
     fn production_rejects_staging_offers_and_accepts_legacy() {
         let ip = IpAddr::V4(Ipv4Addr::new(192, 168, 170, 254));
         assert!(filter_udp_offer(r#"{"environment":"staging","port":8081}"#, ip, Channel::Production).is_none());
+        assert_eq!(
+            filter_udp_offer(
+                "GWADT_HUB_OFFER port=8081 name=WISService-Hub env=staging",
+                ip,
+                Channel::Staging
+            ),
+            Some("http://192.168.170.254:8081".to_string())
+        );
+        assert!(
+            filter_udp_offer(
+                "GWADT_HUB_OFFER port=8081 name=WISService-Hub env=staging",
+                ip,
+                Channel::Production
+            )
+            .is_none()
+        );
         assert_eq!(
             filter_udp_offer("SERVIS_HUB port=8080 env=production", ip, Channel::Production),
             Some("http://192.168.170.254:8080".to_string())

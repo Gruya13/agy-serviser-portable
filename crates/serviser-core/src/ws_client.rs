@@ -346,20 +346,48 @@ pub async fn run_ws_session(
                 ws_item = ws_stream.next() => {
                     match ws_item {
                         Some(Ok(Message::Text(text))) => {
-                            if let Ok(env) = serde_json::from_str::<ServerWsEnvelope>(&text) {
-                                if env.seq > last_seq {
-                                    last_seq = env.seq;
+                            match serde_json::from_str::<ServerWsEnvelope>(&text) {
+                                Ok(env) => {
+                                    if env.seq > last_seq {
+                                        last_seq = env.seq;
+                                    }
+                                    match env.decode_event() {
+                                        Ok(ev) => {
+                                            handle_server_event(
+                                                ev,
+                                                &creds,
+                                                &executor,
+                                                &pending_approvals,
+                                                &out_tx,
+                                                &progress_tx,
+                                                &ui_tx,
+                                            )
+                                            .await;
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                event_type = %env.event_type,
+                                                error = %e,
+                                                "Nepoznat ili nepotpun ServerWsEvent format"
+                                            );
+                                            let _ = ui_tx.send(SessionUiEvent::ServerError {
+                                                code: "WS_PARSE_WARN".to_string(),
+                                                message: format!(
+                                                    "Događaj '{}' nije uspešno parsiran: {e}",
+                                                    env.event_type
+                                                ),
+                                                retryable: true,
+                                            });
+                                        }
+                                    }
                                 }
-                                if let Ok(ev) = env.decode_event() {
-                                    handle_server_event(
-                                        ev,
-                                        &creds,
-                                        &executor,
-                                        &pending_approvals,
-                                        &out_tx,
-                                        &progress_tx,
-                                        &ui_tx,
-                                    ).await;
+                                Err(e) => {
+                                    tracing::warn!(error = %e, raw = %text, "Neispravan WS envelope JSON");
+                                    let _ = ui_tx.send(SessionUiEvent::ServerError {
+                                        code: "WS_PARSE_WARN".to_string(),
+                                        message: format!("Neispravan WS JSON okvir: {e}"),
+                                        retryable: true,
+                                    });
                                 }
                             }
                         }
@@ -431,7 +459,7 @@ async fn handle_server_event(
             let _ = ui_tx.send(SessionUiEvent::SessionReady {
                 session_id,
                 device_id,
-                work_order_id,
+                work_order_id: work_order_id.unwrap_or_default(),
                 device_display_name,
                 technician_display_name,
                 replayed_events,
@@ -596,13 +624,14 @@ async fn handle_server_event(
             summary,
         } => {
             let _ = ui_tx.send(SessionUiEvent::CheckpointSaved {
-                fault_id,
-                work_order_id,
-                source,
+                fault_id: fault_id.unwrap_or_default(),
+                work_order_id: work_order_id.unwrap_or_default(),
+                source: source.unwrap_or_else(|| "agy_v2".to_string()),
                 device_status,
                 summary,
             });
         }
+        ServerWsEvent::HeartbeatAck { .. } => {}
         ServerWsEvent::TechnicianSwitched {
             previous_technician,
             technician_display_name,

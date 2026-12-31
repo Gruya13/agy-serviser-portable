@@ -58,6 +58,10 @@ struct Args {
     /// Jednostavan linijski izlaz bez TUI-ja
     #[arg(long)]
     plain: bool,
+
+    /// Proveri LAN UDP discovery, fail-closed health i hardverski otisak bez otvaranja pairinga
+    #[arg(long)]
+    probe: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -323,13 +327,18 @@ async fn main() -> Result<()> {
         fp.manufacturer, fp.model, fp.serial_number, fp.is_generic_serial
     );
 
+    if args.probe {
+        println!("[OK] Probe uspešan — ServiceHub v2 je dostupan i usklađen sa kanalom '{}'.", channel);
+        return Ok(());
+    }
+
     let pairing = PairingClient::new(http, &hub_url, channel);
     let init = pairing.init_pairing(ClientMode::Cli, fp).await?;
     println!("==================================================================");
     println!("  PAIRING KOD:  {}", init.pairing_code);
     println!("  Odobrite zahtev u ServiceHub web aplikaciji (ističe za ~5 min).");
     if let Some(hint) = &init.matched_device_hint {
-        if hint.is_known_device {
+        if hint.is_known() {
             println!(
                 "  [INFO] Uređaj postoji u bazi (aktivnih sesija: {}).",
                 hint.active_sessions_count

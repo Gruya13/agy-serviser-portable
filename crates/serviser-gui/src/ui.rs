@@ -246,7 +246,7 @@ impl eframe::App for ServiserGuiApp {
                     ui.label("Odobrite ovaj kod na svom nalogu u ServiceHub web aplikaciji.");
                     ui.label(format!("Server: {hub_str} | Ističe: {exp_str}"));
                     if let Some(h) = hint_clone {
-                        if h.is_known_device {
+                        if h.is_known() {
                             ui.add_space(8.0);
                             ui.label(
                                 RichText::new(format!(

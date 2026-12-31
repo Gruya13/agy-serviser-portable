@@ -84,11 +84,36 @@ pub enum ClientMode {
     Gui,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MatchedDeviceHint {
+    #[serde(default)]
     pub is_known_device: bool,
     #[serde(default)]
     pub active_sessions_count: u32,
+    #[serde(default)]
+    pub match_type: Option<String>,
+    #[serde(default)]
+    pub is_generic_serial: Option<bool>,
+    #[serde(default)]
+    pub link_status: Option<String>,
+    #[serde(default)]
+    pub manufacturer: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl MatchedDeviceHint {
+    pub fn is_known(&self) -> bool {
+        self.is_known_device
+            || self
+                .match_type
+                .as_deref()
+                .is_some_and(|m| !m.eq_ignore_ascii_case("none") && !m.is_empty())
+            || self
+                .link_status
+                .as_deref()
+                .is_some_and(|s| !s.eq_ignore_ascii_case("NEW") && !s.is_empty())
+    }
 }
 
 /// `POST /api/v2/pairing/init` odgovor (`201 Created`).
@@ -116,10 +141,12 @@ pub enum PairingStatusResponse {
     },
     Approved {
         session_token: String,
-        token_expires_at: DateTime<Utc>,
+        #[serde(default)]
+        token_expires_at: Option<DateTime<Utc>>,
         session_id: String,
         device_id: String,
-        work_order_id: String,
+        #[serde(default)]
+        work_order_id: Option<String>,
         device_display_name: String,
         technician_display_name: String,
         #[serde(default)]
@@ -229,8 +256,11 @@ pub enum ClientWsMessage {
 pub struct ServerWsEnvelope {
     #[serde(rename = "type")]
     pub event_type: String,
+    #[serde(default)]
     pub seq: u64,
-    pub timestamp: DateTime<Utc>,
+    #[serde(default)]
+    pub timestamp: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub payload: Value,
 }
 
@@ -253,7 +283,7 @@ impl ServerWsEnvelope {
         Ok(Self {
             event_type,
             seq,
-            timestamp: Utc::now(),
+            timestamp: Some(Utc::now()),
             payload,
         })
     }
@@ -266,7 +296,8 @@ pub enum ServerWsEvent {
     SessionReady {
         session_id: String,
         device_id: String,
-        work_order_id: String,
+        #[serde(default)]
+        work_order_id: Option<String>,
         device_display_name: String,
         technician_display_name: String,
         #[serde(default)]
@@ -321,9 +352,12 @@ pub enum ServerWsEvent {
         timeout_sec: u64,
     },
     CheckpointSaved {
-        fault_id: String,
-        work_order_id: String,
-        source: String,
+        #[serde(default)]
+        fault_id: Option<String>,
+        #[serde(default)]
+        work_order_id: Option<String>,
+        #[serde(default)]
+        source: Option<String>,
         device_status: String,
         summary: String,
     },
@@ -332,6 +366,10 @@ pub enum ServerWsEvent {
         technician_display_name: String,
         #[serde(default)]
         rotated_session_token: Option<String>,
+    },
+    HeartbeatAck {
+        #[serde(default)]
+        server_time: Option<DateTime<Utc>>,
     },
     Error {
         code: String,
@@ -389,9 +427,9 @@ mod tests {
     #[test]
     fn server_envelope_roundtrip_checkpoint_saved() {
         let event = ServerWsEvent::CheckpointSaved {
-            fault_id: "flt_01JXYZ0007".to_string(),
-            work_order_id: "WO-2026-0042".to_string(),
-            source: "agy_v2".to_string(),
+            fault_id: Some("flt_01JXYZ0007".to_string()),
+            work_order_id: Some("WO-2026-0042".to_string()),
+            source: Some("agy_v2".to_string()),
             device_status: "KVAR_POTVRDJEN".to_string(),
             summary: "NVMe SMART upozorenje.".to_string(),
         };
@@ -407,9 +445,9 @@ mod tests {
                 source,
                 ..
             } => {
-                assert_eq!(fault_id, "flt_01JXYZ0007");
-                assert_eq!(work_order_id, "WO-2026-0042");
-                assert_eq!(source, "agy_v2");
+                assert_eq!(fault_id.as_deref(), Some("flt_01JXYZ0007"));
+                assert_eq!(work_order_id.as_deref(), Some("WO-2026-0042"));
+                assert_eq!(source.as_deref(), Some("agy_v2"));
             }
             other => panic!("Unexpected event: {other:?}"),
         }

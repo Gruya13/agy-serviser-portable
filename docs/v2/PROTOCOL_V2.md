@@ -47,7 +47,7 @@ Provera dostupnosti, verzije protokola i okruženja pre inicijalizacije Pairing-
   "server_time": "2026-12-31T12:00:00Z"
 }
 ```
-Vrednosti za `ai_pool_status`: `"available"` | `"busy"` | `"degraded"` | `"unavailable"`.
+Vrednosti za `ai_pool_status`: `"ready"` | `"available"` | `"busy"` | `"degraded"` | `"unavailable"`.
 
 ---
 

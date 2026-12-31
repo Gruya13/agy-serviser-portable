@@ -518,6 +518,7 @@ mod tests {
             hint: Some(MatchedDeviceHint {
                 is_known_device: true,
                 active_sessions_count: 1,
+                ..Default::default()
             }),
             hub_url: "http://127.0.0.1:8081".to_string(),
         });

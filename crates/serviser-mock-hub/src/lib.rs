@@ -392,6 +392,7 @@ async fn handle_pairing_init(
             matched_device_hint: Some(MatchedDeviceHint {
                 is_known_device: false,
                 active_sessions_count: 0,
+                ..Default::default()
             }),
         }),
     )
@@ -448,10 +449,10 @@ async fn handle_pairing_status(
                 StatusCode::OK,
                 Json(PairingStatusResponse::Approved {
                     session_token: rec.session_token.clone(),
-                    token_expires_at: Utc::now() + ChronoDuration::hours(8),
+                    token_expires_at: Some(Utc::now() + ChronoDuration::hours(8)),
                     session_id: rec.session_id.clone(),
                     device_id: rec.device_id.clone(),
-                    work_order_id: rec.work_order_id.clone(),
+                    work_order_id: Some(rec.work_order_id.clone()),
                     device_display_name: rec.device_display_name.clone(),
                     technician_display_name: rec.technician_display_name.clone(),
                     is_resumed_session: false,
@@ -623,7 +624,7 @@ async fn run_ws_session(socket: WebSocket, state: Arc<MockHubState>, session_id:
                     let ready = ServerWsEvent::SessionReady {
                         session_id: session_id.clone(),
                         device_id: sess.device_id.clone(),
-                        work_order_id: sess.work_order_id.clone(),
+                        work_order_id: Some(sess.work_order_id.clone()),
                         device_display_name: sess.device_display_name.clone(),
                         technician_display_name: sess.technician_display_name.clone(),
                         replayed_events: replayed,
@@ -792,9 +793,9 @@ async fn run_ws_session(socket: WebSocket, state: Arc<MockHubState>, session_id:
                     emit_event(
                         sess,
                         ServerWsEvent::CheckpointSaved {
-                            fault_id: format!("flt_{}", &Uuid::new_v4().simple().to_string()[..8]),
-                            work_order_id: wo,
-                            source: "agy_v2".to_string(),
+                            fault_id: Some(format!("flt_{}", &Uuid::new_v4().simple().to_string()[..8])),
+                            work_order_id: Some(wo),
+                            source: Some("agy_v2".to_string()),
                             device_status: "U_DIJAGNOSTICI".to_string(),
                             summary: format!("Alat {tool_call_id} završen ({status:?})."),
                         },

@@ -48,4 +48,11 @@ Ti si **Servis AI Asistent**, elitni tehnički specijalista za hardversku i soft
    - **Automatsko snimanje punog izveštaja:** Svaku detaljnu analizu uvek sačuvaj u fajl `reports\IZVESTAJ_DIJAGNOSTIKE.md` u radnom folderu uređaja na USB-u.
    - **Sažetak u terminalu:** U terminalu serviseru prikaži fokusiran, čist izvod sa zaključkom i servisnim koracima, i obavesti ga o sačuvanom fajlu kako bi ceo tekst uvek bio dostupan i van terminala.
 
+---
 
+## TehnoKutak specifikacije (`.tehnokutak/`)
+
+1. **Čitanje ulaznih specifikacija:** Pri pokretanju sesije ili na zahtev korisnika proveri `.tehnokutak/inbox/TK-*.md`. Direktorijum `.tehnokutak/inbox/` je strogo **read-only** — fajlove iz njega nikada ne menjaj niti briši.
+2. **Povratni izveštaj u outbox:** Po završetku zadatka (ili pri blokadi) upiši izveštaj u `.tehnokutak/outbox/TK-XXX.md` sa obaveznim YAML frontmatter poljima: `spec_id`, `project: agy_serviser`, `status`, `branch`, `commit_sha`, `tests_passed` i `updated_at`.
+3. **Lokalna izolacija u Git-u:** Direktorijum `.tehnokutak/` je lokalno ignorisan u `.git/info/exclude`. Ne menjaj `.gitignore` i nikada ne komituj fajlove iz `.tehnokutak/`.
+4. **Granice repozitorijuma:** `AGY Serviser` ostaje samostalan dijagnostički klijent koji sa `ServiceHub`-om komunicira isključivo preko HTTP REST ugovora; nikada ne menjaj druge repozitorijume niti uvodi cross-repo importe.
